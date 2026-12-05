@@ -358,14 +358,16 @@ def adopt_filters(d=None):
 
 
 def undo_list(q=None):
-    """Bulk changes of the last UNDO_DAYS days, newest first, for the Undo list."""
+    """Bulk changes of the last UNDO_DAYS days, newest first, for the Undo list. Only the linked accounts' (ACC):
+    the journal keeps the rows of an account unlinked in Inbox Zero or left out by ACCOUNT_OWNERS since, and those
+    are neither shown (with their raw account id) nor undone (undo_action)."""
+    names = {a["id"]: a["email"] for a in ACC.list()}
     with db() as c:
         rows = c.execute("SELECT id, at, account_id, note, add_labels, remove_labels, cardinality(ids), undone_at "
                          "FROM unified.action_log WHERE at > now() - make_interval(days => %s) "
-                         "ORDER BY id DESC LIMIT 60", (UNDO_DAYS,)).fetchall()
-    names = {a["id"]: a["email"] for a in ACC.list()}
+                         "AND account_id = ANY(%s) ORDER BY id DESC LIMIT 60", (UNDO_DAYS, list(names))).fetchall()
     return {"days": UNDO_DAYS, "actions": [
-        {"id": i, "at": at.isoformat(), "email": names.get(acc, acc), "note": note, "add": add, "remove": rem,
+        {"id": i, "at": at.isoformat(), "email": names[acc], "note": note, "add": add, "remove": rem,
          "count": n, "undone": undone.isoformat() if undone else None}
         for i, at, acc, note, add, rem, n, undone in rows]}
 
@@ -380,17 +382,20 @@ def undo_action(d):
     be tried again; if the process dies midway (a restart during a long undo), the claim lapses after UNDO_LEASE_MIN
     minutes and Undo can be run again (putting labels back is safe to repeat). Renewing and releasing only touch the
     claim this run holds (its undo_started_at), never one another run has taken since. A change older than UNDO_DAYS is
-    refused even before the journal is pruned: Gmail may already have emptied that Trash."""
+    refused even before the journal is pruned: Gmail may already have emptied that Trash. So is a change in an account
+    that is no longer linked (or that ACCOUNT_OWNERS leaves out): it is not claimed, and Gmail is not called."""
     aid = int(d.get("id") or 0)
+    live = [a["id"] for a in ACC.list()]
     with db() as c:
         row = c.execute("UPDATE unified.action_log SET undo_started_at = now() WHERE id = %s AND undone_at IS NULL "
                         "AND (undo_started_at IS NULL OR undo_started_at < now() - make_interval(mins => %s)) "
-                        "AND at > now() - make_interval(days => %s) "
+                        "AND at > now() - make_interval(days => %s) AND account_id = ANY(%s) "
                         "RETURNING account_id, add_labels, remove_labels, ids, undo_started_at",
-                        (aid, UNDO_LEASE_MIN, UNDO_DAYS)).fetchone()
+                        (aid, UNDO_LEASE_MIN, UNDO_DAYS, live)).fetchone()
         if not row:
             seen = c.execute("SELECT undone_at, undo_started_at FROM unified.action_log WHERE id = %s "
-                             "AND at > now() - make_interval(days => %s)", (aid, UNDO_DAYS)).fetchone()
+                             "AND at > now() - make_interval(days => %s) AND account_id = ANY(%s)",
+                             (aid, UNDO_DAYS, live)).fetchone()
     if not row:
         raise ValueError("already undone" if seen and seen[0] else
                          "being undone right now (try again in a few minutes if it does not finish)" if seen and seen[1]

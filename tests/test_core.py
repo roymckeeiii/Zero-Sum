@@ -436,7 +436,9 @@ class Undo(unittest.TestCase):
             return type("R", (), {"fetchall": staticmethod(lambda: []), "fetchone": staticmethod(lambda: one)})()
         fake.execute = execute
         self.old = (cleanup.db, cleanup.gmail, cleanup._store, cleanup.log)
-        self.old_acc, cleanup.ACC = cleanup.ACC, type("A", (), {"email": staticmethod(lambda a: "me@x.com")})()
+        self.old_acc, cleanup.ACC = cleanup.ACC, type("A", (), {
+            "email": staticmethod(lambda a: "me@x.com"),
+            "list": staticmethod(lambda: [{"id": "acc", "email": "me@x.com", "name": "", "master": True}])})()
         cleanup.db = fake
         cleanup.gmail = lambda acc, path, method="GET", body=None: self.calls.append((path, body)) or {}
         cleanup._store, cleanup.log = (lambda *a, **k: 0), (lambda *a, **k: None)
@@ -520,6 +522,35 @@ class Undo(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             cleanup.undo_action({"id": 7})
         self.assertEqual(self.log_row["started"], "theirs")            # their claim is not released by this run
+
+    def test_a_change_in_an_account_no_longer_linked_is_neither_listed_nor_undone(self):
+        claimed = []
+        real = cleanup.db.execute
+
+        def execute(sql, params=None):
+            if "SET undo_started_at = now()" in sql:   # the account filter is part of the claim itself
+                claimed.append(params)
+                if "acc" not in params[-1]:
+                    return type("R", (), {"fetchone": staticmethod(lambda: None)})()
+            if "SELECT undone_at, undo_started_at FROM unified.action_log" in sql and "acc" not in params[-1]:
+                return type("R", (), {"fetchone": staticmethod(lambda: None)})()
+            return real(sql, params)
+        cleanup.db.execute = execute
+        cleanup.ACC.list = lambda: [{"id": "other", "email": "o@x.com", "name": "", "master": True}]
+        with self.assertRaises(ValueError) as e:   # "acc" was unlinked (or ACCOUNT_OWNERS leaves it out)
+            cleanup.undo_action({"id": 7})
+        self.assertIn("no such action", str(e.exception))
+        self.assertEqual(self.calls, [])            # Gmail was not called
+        self.assertIsNone(self.log_row["started"])  # and the change was not claimed
+        self.assertEqual(claimed[0][-1], ["other"])
+
+        listed = []
+        cleanup.db.execute = lambda sql, params=None: listed.append((sql, params)) or type(
+            "R", (), {"fetchall": staticmethod(lambda: [])})()
+        self.assertEqual(cleanup.undo_list()["actions"], [])
+        sql, params = listed[0]
+        self.assertIn("account_id = ANY(%s)", sql)
+        self.assertEqual(params[-1], ["other"])
 
     def test_an_unknown_or_expired_change_is_refused(self):
         self.log_row["undone"] = "earlier"
