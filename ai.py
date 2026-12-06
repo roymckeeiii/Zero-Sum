@@ -141,6 +141,10 @@ def _clean_words(ws):
 DAILY_CAP = int(os.environ.get("AI_MAX_CALLS_PER_DAY", "400"))
 
 
+class AILimit(PermissionError):
+    """The daily AI call cap (AI_MAX_CALLS_PER_DAY) is used up: nothing more is sent until the next UTC day."""
+
+
 def _count_call():
     """Count AI calls per UTC day; refuse past AI_MAX_CALLS_PER_DAY so background work can't run up a bill."""
     day = datetime.datetime.utcnow().strftime("%Y-%m-%d")
@@ -148,7 +152,7 @@ def _count_call():
         n = c.execute("INSERT INTO unified.settings (k, v) VALUES (%s, '1') ON CONFLICT (k) DO UPDATE "
                       "SET v = (unified.settings.v::int + 1)::text RETURNING v::int", (f"ai_calls:{day}",)).fetchone()[0]
     if n > DAILY_CAP:
-        raise PermissionError(f"daily AI limit reached ({DAILY_CAP} calls; AI_MAX_CALLS_PER_DAY); continuing tomorrow")
+        raise AILimit(f"daily AI limit reached ({DAILY_CAP} calls; AI_MAX_CALLS_PER_DAY); continuing tomorrow")
 
 
 class AITransient(RuntimeError):

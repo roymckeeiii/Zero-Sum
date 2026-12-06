@@ -38,6 +38,14 @@ class CollectAll(unittest.TestCase):
         self.assertEqual(params[0], "acc1")
         self.assertIn("500 busy", params[1])
 
+    def test_a_database_that_fails_while_recording_one_error_does_not_stop_the_other_accounts(self):
+        def down(params):
+            raise OSError("database connection lost")
+        self.db.on("INSERT INTO unified.collect_state (account_id, error)", down)
+        self.collect({"acc1": RuntimeError("Gmail GET /messages: 500 busy"), "acc2": 3})
+        self.assertEqual(self.done, ["acc1", "acc2", "acc3"])
+        self.assertEqual(self.logged, [("collect-error", "me@x.com")])
+
     def test_a_busy_shared_quota_is_left_for_the_next_run_without_an_error(self):
         self.collect({"acc2": RuntimeError("Gmail GET /messages: 403 Quota exceeded for quota metric")})
         self.assertEqual(self.done, ["acc1", "acc2", "acc3"])
@@ -134,6 +142,53 @@ class SortEndpoints(unittest.TestCase):
             with Patched(ai, KEY=""), self.assertRaises(PermissionError):
                 aisort.classify_preview({"addr": "a@shop.com", "rule": "keep orders"})
         self.assertEqual(asked, [])   # up to 20 emails per account were read from Gmail before it was refused
+
+
+
+class NewMailSort(unittest.TestCase):
+    """aisort.ai_sort_new, every collector run: new inbox mail of each AI-sorted sender judged by its rule."""
+
+    def setUp(self):
+        import ai
+        self.ai, self.db, self.logged, self.judged = ai, Db(), [], []
+        self.db.on("FROM unified.ai_sort", [("a@shop.com", "keep orders", "archive", 0),
+                                            ("b@shop.com", "keep orders", "archive", 0),
+                                            ("c@shop.com", "keep orders", "archive", 0)])
+        p = Patched(aisort, db=self.db, ACC=Accounts("me@x.com"), resume_ai_sorts=lambda: None,
+                    is_protected=lambda addr, *a: False, own_address=lambda addr: False,
+                    gmail_list=lambda acc, path, key, n: [{"id": "m1"}],
+                    log=lambda kind, msg, account=None: self.logged.append((kind, msg)))
+        p.__enter__()
+        self.addCleanup(p.__exit__)
+
+    def run_with(self, outcome):
+        def judge(addr, rule, action, pairs, *a):
+            self.judged.append(addr)
+            r = outcome.get(addr, 0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        with Patched(aisort, _ai_sort_ids=judge):
+            aisort.ai_sort_new()
+
+    def test_a_failing_sender_does_not_stop_the_others(self):
+        self.run_with({"a@shop.com": RuntimeError("Gmail POST /messages/batchModify: 400 bad")})
+        self.assertEqual(self.judged, ["a@shop.com", "b@shop.com", "c@shop.com"])
+        self.assertEqual(len(self.db.said("UPDATE unified.ai_sort SET last_ts")), 2)   # not for the failed one
+
+    def test_an_ai_provider_that_is_down_is_not_asked_again_for_every_sender_in_the_run(self):
+        self.run_with({"a@shop.com": self.ai.AITransient("AI request failed after 3 tries: 503 busy")})
+        self.assertEqual(self.judged, ["a@shop.com"])   # each further sender would cost retries, waits and calls
+        self.assertEqual(self.db.said("UPDATE unified.ai_sort SET last_ts"), [])   # all left for the next run
+        self.assertIn("AI provider", " ".join(m for _, m in self.logged))
+
+    def test_a_protected_sender_refusal_is_not_taken_for_the_daily_limit(self):
+        self.run_with({"a@shop.com": PermissionError("a@shop.com is protected: AI sort paused")})
+        self.assertEqual(self.judged, ["a@shop.com", "b@shop.com", "c@shop.com"])
+
+    def test_the_daily_ai_limit_ends_the_run_too(self):
+        self.run_with({"a@shop.com": self.ai.AILimit("daily AI limit reached (400 calls; AI_MAX_CALLS_PER_DAY)")})
+        self.assertEqual(self.judged, ["a@shop.com"])
 
 
 if __name__ == "__main__":

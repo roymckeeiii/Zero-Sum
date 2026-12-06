@@ -211,6 +211,12 @@ def ai_sort_new():
                 log("ai-sort", f"{addr}: {len(pairs)} new, kept {kept}, rest {action}")
             with db() as c:
                 c.execute("UPDATE unified.ai_sort SET last_ts = now() WHERE addr = %s", (addr,))
+        except (ai.AITransient, ai.AILimit) as e:
+            # the provider is down or today's calls are used up: the same for every sender, so the rest of this run
+            # would only cost retries, waits and calls. Their last_ts stays, so the next run covers this one's mail.
+            log("ai-sort-error", (f"{addr}: {e}"[:400] + "; the AI provider is busy or the daily limit is reached: "
+                                  "the other senders wait for the next run"))
+            break
         except Exception as e:  # noqa: BLE001
             log("ai-sort-error", f"{addr}: {e}"[:500])
 

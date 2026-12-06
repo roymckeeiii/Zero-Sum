@@ -146,10 +146,13 @@ def collect_all():
                     print(f"[collect] {acc['email']}: Gmail quota busy, continuing next run", flush=True)
                     continue
                 log("collect-error", str(e)[:500], acc["email"])
-                with db() as c:
-                    c.execute("INSERT INTO unified.collect_state (account_id, error) VALUES (%s, %s) "
-                              "ON CONFLICT (account_id) DO UPDATE SET error = EXCLUDED.error, updated_at = now()",
-                              (acc["id"], str(e)[:300]))
+                try:   # the database failing here as well must not cost the accounts after this one their run
+                    with db() as c:
+                        c.execute("INSERT INTO unified.collect_state (account_id, error) VALUES (%s, %s) "
+                                  "ON CONFLICT (account_id) DO UPDATE SET error = EXCLUDED.error, updated_at = now()",
+                                  (acc["id"], str(e)[:300]))
+                except Exception as e2:  # noqa: BLE001 - already logged above; the next run records it
+                    print(f"[collect] {acc['email']}: could not record the error: {repr(e2)[:200]}", flush=True)
     finally:
         COLLECT_LOCK.release()
 
