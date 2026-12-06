@@ -174,7 +174,7 @@ class DeepHealth(unittest.TestCase):
         import http.client, json, threading
         from http.server import ThreadingHTTPServer
         srv = ThreadingHTTPServer(("127.0.0.1", 0), app.H)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         app._deep.update(at=0.0, result=None)
         try:
             with Patched(izdb, check=lambda: ["x"]), Patched(app.H, log_message=lambda self, *a: None):

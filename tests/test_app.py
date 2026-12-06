@@ -21,7 +21,7 @@ class Gate(unittest.TestCase):
         cls.quiet = Patched(app.H, log_message=lambda self, *a: None)
         cls.quiet.__enter__()
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), app.H)
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
@@ -279,7 +279,7 @@ class Limits(unittest.TestCase):
 
     def serve(self, **kw):
         srv = app.Server(("127.0.0.1", 0), app.H, **kw)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
         return srv.server_address[1]
 
@@ -325,7 +325,7 @@ class Limits(unittest.TestCase):
 
     def test_a_request_waits_for_a_free_slot_but_healthz_does_not(self):
         srv = app.Server(("127.0.0.1", 0), app.H, max_threads=1)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
         port = srv.server_address[1]
         srv.slots.acquire()                                                      # every request slot is busy
