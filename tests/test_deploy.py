@@ -59,5 +59,17 @@ class Quadlet(unittest.TestCase):
         self.assertIn("COPY *.py *.html *.js grants.sql inbox-zero.version /app/", cf)   # izdb.supported_release()
 
 
+class ReadmeLinks(unittest.TestCase):
+    def test_every_link_in_the_readme_goes_somewhere(self):
+        text = read("README.md")
+        # GitHub's heading anchors: lower case, punctuation dropped, spaces as hyphens
+        anchors = {re.sub(r"[^\w\- ]", "", h.strip().lower()).replace(" ", "-")
+                   for h in re.findall(r"^#+ (.+)$", text, re.M)}
+        for a in re.findall(r"\]\(#([^)]+)\)", text):
+            self.assertIn(a, anchors)
+        for path in re.findall(r"\]\(([^)#:]+)\)", text):
+            self.assertTrue(os.path.exists(os.path.join(ROOT, path)), path)
+
+
 if __name__ == "__main__":
     unittest.main()

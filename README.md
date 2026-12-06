@@ -198,7 +198,7 @@ Zero Sum is an independent project, not affiliated with or endorsed by Inbox Zer
 |---|---|
 | **Inbox** | The newest inbox mail from every account in one list. Read, archive and delete (to Trash), each with undo (delete moves only that email, never mail from a protected sender or your own address, never one already in Trash, and is also in the Undo list), star, mark read/unread, search (Gmail syntax) every account at once in Inbox, All mail, Sent, a label or Spam & Trash (typing a search searches All mail; results show their folder, sent mail its recipients; "Load more" keeps one newest-first order across accounts), filter by account, and see which Inbox Zero rule handled each email. Keys: `j`/`k` move, `e` archive, `s` star, `#` delete, `u` unread, `/` search. Replies happen in Gmail ("Reply in Gmail" opens the thread): Zero Sum never sends mail. On a phone the reader's buttons are compact and drop the key hints. |
 | **Cleanup** | Every sender across every account, with volume, read rate and which accounts get it. Click a sender for its 20 most recent emails. The **Clean up…** menu applies to every account that receives the sender: **Unsubscribe** (only that: RFC 8058 one-click where offered, otherwise links to open), **Unsubscribe & archive / quarantine / delete**, **Quarantine**, **Auto-archive** (Gmail `from:` filter + Inbox Zero's sender status), **Archive**, **Delete all** (to Trash), **Block** (to Trash now and in future), **Spam** (report, which also trains Gmail). Each asks first and can keep emails whose subject contains chosen words (kept ones are starred, now and in future). Also **Auto-star** / **Un-star**, **Keep**, **Protect** and **✨ AI suggest**. Date range up to all time. On a phone each sender is a card with its numbers on one line and its actions underneath, so nothing needs sideways scrolling; a sender's recent emails show each subject on its own line (up to two), with the account and date under it. |
-| **✨ AI Cleanup** | Per-sender plans from the AI, in two modes: **word groups** (subject words → keep & star / archive / quarantine / delete, plus an action for everything else, applied as Gmail filters) or **AI sort** (a plain-English rule the AI applies to each email's subject and preview, for existing mail and new mail every 15 minutes, with progress and Stop). Edit, preview the 20 most recent emails, apply, skip or re-analyze. A plan that was only partly done (some senders not looked up in one go) stays open as "partly applied" with its **Apply plan** button, so it can simply be applied again (also when an account failed, or another action on that sender was still running, and when an AI sort could not remove the sender's earlier Gmail filters in an account). Its Gmail filters are active meanwhile, and the page says so: **Stop here** (in place of Skip) marks it applied and keeps what was done and its filters (Keep or Reset on the sender removes them), and **Re-analyze** keeps it marked partly applied until the new plan is applied, which replaces those filters. **Review again** on an applied plan opens it marked the same way while its filters are still active, so skipping it then stops it again rather than marking it skipped; once Keep or Reset on the sender has removed them, it opens as a new plan. An optional background analyst (off until you turn it on, and only with AI configured) plans senders as history arrives; a progress panel shows mail read and senders analyzed (against Gmail's mailbox size, which also counts sent mail and drafts, and "unknown" when Gmail could not be asked). |
+| **✨ AI Cleanup** | Per-sender plans from the AI, in two modes: **word groups** (subject words → keep & star / archive / quarantine / delete, plus an action for everything else, applied as Gmail filters) or **AI sort** (a plain-English rule the AI applies to each email's subject and preview, for existing mail and new mail every 15 minutes, with progress and Stop; the rule must have words in it, since a blank one would judge nothing). Edit, preview the 20 most recent emails, apply, skip or re-analyze. **Analyze now** runs one analysis at a time: a second click while one runs says so. A plan that was only partly done (some senders not looked up in one go) stays open as "partly applied" with its **Apply plan** button, so it can simply be applied again (also when an account failed, or another action on that sender was still running, and when an AI sort could not remove the sender's earlier Gmail filters in an account). Its Gmail filters are active meanwhile, and the page says so: **Stop here** (in place of Skip) marks it applied and keeps what was done and its filters (Keep or Reset on the sender removes them), and **Re-analyze** keeps it marked partly applied until the new plan is applied, which replaces those filters. **Review again** on an applied plan opens it marked the same way while its filters are still active, so skipping it then stops it again rather than marking it skipped; once Keep or Reset on the sender has removed them, it opens as a new plan. An optional background analyst (off until you turn it on, and only with AI configured) plans senders as history arrives; a progress panel shows mail read and senders analyzed (against Gmail's mailbox size, which also counts sent mail and drafts, and "unknown" when Gmail could not be asked). |
 | **Quarantine** | Mail held by Quarantine actions and plans, under a `Quarantine` label (`QUARANTINE_LABEL`), grouped by sender across all accounts: tick messages or senders, then **Archive** or **Delete** (to Trash), or **Archive all** / **Delete all**; **Release sender** puts their mail back where it was (the inbox, or the archive for mail that was already archived when it was quarantined) and removes the filter. Quarantine and Spam over every folder are recorded as two changes, the inbox part and the archived part, so undoing one never puts long-archived mail in the inbox. A ticked message is only acted on if Gmail still shows it under the label (the result counts any that were not and left them alone). A sender's action touches only mail really from that address: Gmail's `from:` search also matches longer addresses and display names, and that mail stays where it is (counted in the result). On a phone each email's subject gets its own line and the buttons sit in two even columns. |
 | **Analytics** | Mail per day (calendar days in your browser's time zone), read rate, top senders and domains, what Inbox Zero's rules did and cleanup totals, merged with a per-account breakdown. On a phone the per-account numbers are listed under each account, and the chart is drawn to the screen's width so its labels stay readable. |
 | **Rules** | Write rules in Inbox Zero on a *master* account and share chosen ones with chosen accounts (opt-in: tick a rule under an account). Label actions are matched by label name; preview, sync now, and optional automatic sync. Nothing is shared by default, since each address usually gets different mail. |
@@ -208,7 +208,7 @@ Zero Sum is an independent project, not affiliated with or endorsed by Inbox Zer
 - Deleting moves mail to **Trash**; Gmail empties Trash after 30 days, so mistakes can be undone until then. (Permanent
   deletion would need the full `https://mail.google.com/` scope, which Inbox Zero does not request.)
 - Every bulk change (delete, block, archive, quarantine, spam, a plan, an AI sort) is recorded with the exact messages
-  it touched before Gmail is called. **Cleanup > Undo a bulk action** lists the last 28 days and puts a change's
+  it touched before Gmail is called. **Cleanup > Undo a bulk action** lists the last 28 days (linked accounts only) and puts a change's
   messages back where they were. Undo does not remove filters: use Keep or Reset on the sender for that. The one
   exception: mail from a sender protected since the change (or your own address) is never put back out of view, so
   undoing a delete from Quarantine brings that mail out of Trash into the inbox instead, and the result says how many. The undo answers as soon as
@@ -255,7 +255,9 @@ Zero Sum is an independent project, not affiliated with or endorsed by Inbox Zer
 
 - It reads the Google tokens Inbox Zero already stores and decrypts them the same way Inbox Zero does (AES-256-GCM with
   a key derived from `EMAIL_ENCRYPT_SECRET` / `EMAIL_ENCRYPT_SALT`). Refreshed access tokens stay in memory: it never
-  writes Inbox Zero's account table.
+  writes Inbox Zero's account table. Each account's token is refreshed by one request at a time; requests that find
+  it expired together wait for that refresh and share its token. A busy Google sign-in service (429, 5xx) is
+  reported as busy and tried again later, not as a login to re-link.
 - It calls the Gmail API directly, rate-limited per account (`GMAIL_UNITS_PER_SEC`, well under Google's per-user quota,
   which Inbox Zero shares). A busy Gmail (429, 500, 503) is asked again with back-off. A gateway error (502, 504) is
   asked again only for reads and label changes, which are harmless twice; a new filter or label is not, since Gmail
@@ -284,14 +286,18 @@ Zero Sum is an independent project, not affiliated with or endorsed by Inbox Zer
   that one.
 - A collector stores message metadata (sender, subject, preview, date, read/inbox state, unsubscribe header) every 15
   minutes, back-filling the whole history gradually (to each account's first email, `BACKFILL_STEP` per account per run).
-  The Cleanup, Analytics and AI features read from this local copy.
+  The Cleanup, Analytics and AI features read from this local copy. One account that fails (even when recording its
+  error fails as well, with the database down) does not stop the run for the accounts after it. **Collect now**
+  while a run is going says so instead of starting a second one.
 - AI plans: one request per sender with its subject lines (counted and de-duplicated, up to 80 distinct). AI sort: 40
   emails (subject + preview) per request; verdicts are reduced to "keep these numbers". Word-group plans become ordered
   Gmail filters (`query` / `negatedQuery`), so the first matching group wins for future mail too; AI-sorted senders are
   re-checked every collector run. Plans and sort state live in Zero Sum's own schema (`ai_plan`, `ai_sort`).
 - Every AI call (AI suggest included) counts against a daily cap (`AI_MAX_CALLS_PER_DAY`); past it, background work
   waits for the next day. A busy AI provider (429 / 5xx / timeout) is retried up to three times per call; an AI sort
-  stopped by one, or by a busy Gmail, is picked up again later (`AI_SORT_RETRIES` times at most).
+  stopped by one, or by a busy Gmail, is picked up again later (`AI_SORT_RETRIES` times at most). The new-mail AI
+  sort stops its run at the first sender that finds the provider busy or the daily cap reached, rather than trying
+  every sender in turn; the other senders keep their place and the next run covers their mail.
 - Email text is untrusted: it is sent to the model as a separate, fenced data message, never as part of the
   instructions, and the answer is only accepted as one of the fixed actions, cleaned keep words, or exactly one
   verdict per numbered email.
@@ -325,7 +331,7 @@ Zero Sum is an independent project, not affiliated with or endorsed by Inbox Zer
 
 - Self-hosted Inbox Zero with Google accounts, run with its `docker-compose.yml` (its `db` service and
   `inbox-zero-network`). Tested with Inbox Zero **v2.30.0**; Zero Sum writes some Inbox Zero tables directly, so check
-  [Upgrading Inbox Zero](#upgrading-inbox-zero) before upgrading.
+  [Inbox Zero versions](#inbox-zero-versions) before upgrading.
 - By default Zero Sum works on **every** Google mailbox linked in the Inbox Zero database. If your Inbox Zero has more
   than one user, set `ACCOUNT_OWNERS` so it only touches yours.
 - An authenticating reverse proxy in front of it. Zero Sum has **no login page**. Behind **Cloudflare Access** set
@@ -395,12 +401,17 @@ All settings are environment variables; see [`.env.example`](.env.example).
 | `AI_MAX_CALLS_PER_DAY`, `AI_PLANS_PER_RUN`, `AI_MIN_EMAILS` | `400`, `4`, `5` | daily AI call cap; senders the background analyst plans per run; minimum emails before a sender is planned |
 | `AI_SORT_RETRIES` | `5` | how often an AI sort pass stopped by a busy AI provider or Gmail is picked up again (15, 30, 45... minutes apart) before it is given up |
 | `QUARANTINE_LABEL`, `QUARANTINE_SHOW` | `Quarantine`, `600` | Gmail label for held mail; messages per account listed on the Quarantine tab |
-| `GMAIL_UNITS_PER_SEC` | `50` | Gmail quota units per second per account |
+| `GMAIL_UNITS_PER_SEC` | `50` | Gmail quota units per second per account (the bucket holds 5 seconds' worth; below 10, a bulk change of 50 units waits for a full bucket and then goes) |
 | `INBOX_ZERO_REPO` | `elie222/inbox-zero` | tools only: the GitHub repository `tools/check_upstream.py` compares the pinned Inbox Zero version against |
 
 ## Security notes
 
 - Zero Sum can read every linked mailbox, as Inbox Zero can. Run it only behind authentication, for yourself.
+- It is built for one owner: everyone in `ALLOWED_EMAILS` sees, and can act on, every linked mailbox. There are no
+  per-user views. `ACCOUNT_OWNERS` decides which mailboxes Zero Sum uses, not who may see them.
+- Behind Cloudflare Access, the signing keys are fetched from your team domain and refreshed hourly. A failed fetch,
+  or an answer with no usable key, keeps the keys already held. A key entry that cannot be read is skipped on its
+  own, and RSA keys shorter than 2048 bits are never trusted.
 - Email bodies are shown in a sandboxed iframe with no scripts; remote images are blocked until you click "Show images", which applies to that message only.
 - POST requests need a custom header, so other sites cannot submit actions with your session.
 - A client has 15 seconds to send its whole request (and may pause at most 30 seconds between bytes); a large POST
@@ -470,7 +481,11 @@ protected senders), `collector.py` (mail metadata), `gmailops.py` (filters, bulk
 ```sh
 pip install cryptography==43.0.3 "psycopg[binary]==3.2.3"
 python3 -m unittest discover -s tests
+node --check app.js
 ```
+
+The tests use fakes for Gmail, the database and the AI provider: no network or database is needed. The page tests
+(`tests/*.js`) run under Node from the Python suite and are skipped when `node` is not installed.
 
 ## License
 
