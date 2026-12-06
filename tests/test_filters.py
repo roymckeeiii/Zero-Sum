@@ -293,6 +293,18 @@ class BoundedWait(World):
         self.assertTrue(r["results"][0]["ok"])
         self.assertEqual(self.db.said("UPDATE unified.ai_plan SET status")[-1][1], ("applied", S))
 
+    def test_an_ai_plan_with_a_blank_rule_is_refused_before_anything_changes(self):
+        # a rule of only spaces or line breaks is no rule: the AI would judge every email by nothing, and the default
+        # action (here Trash) would take whatever it did not keep
+        cleanup._filter("acc1", S, cleanup.TRASH_FILTER, "trash")
+        started = []
+        with Patched(cleanup, start_ai_sort=lambda *a: started.append(a)):
+            for rule in ("   ", "\n\t ", " \u00a0 "):
+                with self.assertRaises(ValueError):
+                    cleanup.apply_plan({"addr": S, "groups": [], "default": "delete", "mode": "ai", "rule": rule})
+        self.assertEqual((started, self.db.said("unified.ai_sort")), ([], []))
+        self.assertEqual(self.kinds("acc1"), ["trash"])   # its old filters were not taken away either
+
     def test_a_word_plan_with_a_busy_account_stays_partly_applied(self):
         with self.holding("acc1", S):
             r = cleanup.apply_plan({"addr": S, "groups": [], "default": "archive"})

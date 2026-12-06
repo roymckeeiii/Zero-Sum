@@ -127,6 +127,12 @@ def _claim(total):
         return True
 
 
+def clean_rule(rule):
+    """A plain-English keep rule as stored and sent: white space collapsed and trimmed, at most 400 characters. A rule
+    of only white space comes out empty, which every caller treats as no rule."""
+    return re.sub(r"\s+", " ", str(rule or "")).strip()[:400]
+
+
 def _clean_words(ws):
     out = [re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U).strip()[:40] for w in (ws or [])][:6]
     return [w for w in out if w]
@@ -208,7 +214,7 @@ def make_plan(addr):
             groups.append({"label": re.sub(r"\s+", " ", str(g.get("label") or ""))[:40], "words": words, "action": g["action"]})
     default = ans.get("default") if ans.get("default") in GROUP_ACTIONS else "quarantine"
     mode = "ai" if ans.get("mode") == "ai" else "words"
-    rule = re.sub(r"\s+", " ", str(ans.get("keep_rule") or ""))[:400]
+    rule = clean_rule(ans.get("keep_rule"))
     if mode == "ai" and not rule:
         mode = "words"
     return {"addr": addr, "mode": mode, "keep_rule": rule, "groups": groups, "default": default, "model": MODEL, "sampled": sampled,
@@ -343,13 +349,19 @@ def _verdicts(ans, n):
     return [(i + 1) in keep for i in range(n)]
 
 
-def classify(rule, items):
-    """[(subject, snippet), ...] -> [True = keep, ...], 40 per AI call."""
-    rule = re.sub(r"\s+", " ", str(rule or ""))[:400]
+def check_rule(rule):
+    """The cleaned rule (clean_rule), or the refusal classify would give: AI not configured, or no rule written."""
+    rule = clean_rule(rule)
     if not KEY:
         raise PermissionError("AI is not configured: set OPENROUTER_API_KEY (and optionally AI_MODEL)")
     if not rule:
         raise ValueError("write what to keep first")
+    return rule
+
+
+def classify(rule, items):
+    """[(subject, snippet), ...] -> [True = keep, ...], 40 per AI call."""
+    rule = check_rule(rule)
     out = []
     for i in range(0, len(items), 40):
         chunk = items[i:i + 40]

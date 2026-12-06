@@ -147,6 +147,25 @@ class UntrustedContent(World):
             ai.classify("r", [("a", ""), ("b", "")])
 
 
+class BlankRule(World):
+    """A keep rule of only white space is no rule: never sent to the AI, never kept as an AI-sort plan."""
+
+    def test_classify_refuses_it_and_sends_nothing(self):
+        self.wire('{"keep": [], "drop": [1]}')
+        for rule in (" ", "\n\t", "\u00a0 "):
+            with self.assertRaises(ValueError):
+                ai.classify(rule, [("Order shipped", "")])
+        self.assertEqual(self.net.requests, [])
+
+    def test_a_plan_whose_ai_rule_is_blank_is_a_word_plan(self):
+        self.wire('{"mode": "ai", "keep_rule": " \\n  ", "groups": [], "default": "delete"}')
+        plan = ai.make_plan("deals@shop.com")
+        self.assertEqual((plan["mode"], plan["keep_rule"]), ("words", ""))
+        self.wire('{"mode": "ai", "keep_rule": "  keep   the\\n receipts ", "groups": [], "default": "delete"}')
+        plan = ai.make_plan("deals@shop.com")
+        self.assertEqual((plan["mode"], plan["keep_rule"]), ("ai", "keep the receipts"))
+
+
 class SortResume(unittest.TestCase):
     def setUp(self):
         self.db, self.g = Db(), Gmail()
