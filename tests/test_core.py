@@ -647,6 +647,43 @@ class AccessToken(unittest.TestCase):
         a._fetch_keys = lambda: {"k1": self.key.public_key()}
         self.assertIn("k1", a.keys())
 
+    def test_an_empty_key_set_keeps_the_held_keys_and_is_not_refetched_per_request(self):
+        a, fetched = self.access, []
+        saved = (a._fetch_keys, a._keys, a._fetched, a._retry_at)
+        self.addCleanup(lambda: setattr(a, "_fetch_keys", saved[0]) or setattr(a, "_keys", saved[1])
+                        or setattr(a, "_fetched", saved[2]) or setattr(a, "_retry_at", saved[3]))
+        held = {"k1": self.key.public_key()}
+        a._fetch_keys = lambda: fetched.append(1) or {}   # Cloudflare answers, but with no usable key
+        a._keys, a._fetched, a._retry_at = dict(held), 0.0, 0.0   # held keys, due for the hourly refetch
+        for _ in range(30):
+            self.assertIn("k1", a.keys())   # the owner is not locked out by an empty answer
+        self.assertEqual(len(fetched), 1)   # and each request does not wait on another fetch
+
+    def test_one_unusable_key_in_the_set_does_not_drop_the_others(self):
+        import io as _io
+        a = self.access
+        nums = self.key.public_key().public_numbers()
+        b64 = lambda n: base64.urlsafe_b64encode(n.to_bytes((n.bit_length() + 7) // 8, "big")).rstrip(b"=").decode()
+        small = __import__("cryptography.hazmat.primitives.asymmetric.rsa", fromlist=["rsa"]).generate_private_key(
+            public_exponent=65537, key_size=1024).public_key().public_numbers()
+        jwks = {"keys": [{"kty": "RSA", "kid": "broken", "n": "!!"},                       # no "e", bad "n"
+                         {"kty": "RSA", "kid": "weak", "e": b64(small.e), "n": b64(small.n)},   # 1024 bits
+                         {"kty": "RSA", "kid": "k1", "e": b64(nums.e), "n": b64(nums.n)}]}
+        body = json.dumps(jwks).encode()
+
+        class Resp(_io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *e):
+                return False
+        saved = a.urllib.request.urlopen
+        self.addCleanup(setattr, a.urllib.request, "urlopen", saved)
+        a.urllib.request.urlopen = lambda url, timeout=None: Resp(body)
+        got = a._fetch_keys()
+        self.assertEqual(sorted(got), ["k1"])
+        self.assertEqual(got["k1"].public_numbers(), nums)
+
     def test_off_unless_both_settings_are_present(self):
         self.assertFalse(self.access.ENABLED)   # the test environment sets neither: the header mode is unchanged
 

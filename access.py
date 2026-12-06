@@ -22,20 +22,34 @@ def _b64(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
+MIN_BITS = 2048   # Cloudflare signs with 2048-bit RSA keys; a shorter one in the set is never trusted
+
+
 def _fetch_keys():
+    """The team's RSA signing keys by kid. An entry that cannot be read (a missing or malformed number, a key shorter
+    than MIN_BITS, another key type) is skipped: one bad entry does not cost the keys next to it."""
     with urllib.request.urlopen(f"https://{TEAM}/cdn-cgi/access/certs", timeout=10) as r:
         jwks = json.load(r)
     out = {}
-    for k in jwks.get("keys", []):
-        if k.get("kty") == "RSA" and k.get("kid"):
-            out[k["kid"]] = rsa.RSAPublicNumbers(int.from_bytes(_b64(k["e"]), "big"),
-                                                 int.from_bytes(_b64(k["n"]), "big")).public_key()
+    for k in (jwks.get("keys") if isinstance(jwks, dict) else None) or []:
+        if not isinstance(k, dict) or k.get("kty") != "RSA" or not isinstance(k.get("kid"), str) or not k["kid"]:
+            continue
+        try:
+            key = rsa.RSAPublicNumbers(int.from_bytes(_b64(k["e"]), "big"),
+                                       int.from_bytes(_b64(k["n"]), "big")).public_key()
+        except Exception:  # noqa: BLE001 - this entry only
+            continue
+        if key.key_size >= MIN_BITS:
+            out[k["kid"]] = key
     return out
 
 
 def keys(force=False):
     """Access's signing keys by kid, refetched hourly. A failed fetch keeps the keys already held (a Cloudflare blip
     must not lock the owner out); with none held yet, nobody gets in.
+
+    An answer with no usable key counts as a failed fetch too: it would otherwise drop the keys held and be fetched
+    again on every request.
 
     Every request is checked here, signed in or not, under one lock. So a token naming an unknown kid (`force`, for
     a rotated key) refetches at most once a minute, and a failed fetch is retried after a minute, not on every
@@ -47,9 +61,12 @@ def keys(force=False):
         due = not _keys or now - _fetched > CERT_TTL or (force and now - _fetched > REFETCH_MIN)
         if due and now >= _retry_at:
             try:
-                _keys, _fetched = _fetch_keys(), now
+                got = _fetch_keys()
+                if not got:   # an answer with no usable key: treated as a failed fetch, never as "no keys now"
+                    raise ValueError("no usable signing key in the answer")
+                _keys, _fetched = got, now
             except Exception as e:  # noqa: BLE001
-                print(f"[access] could not fetch certs: {e}", flush=True)
+                print(f"[access] could not fetch certs: {e}"[:300], flush=True)
                 _retry_at = now + RETRY_AFTER
         return _keys
 
