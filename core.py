@@ -190,6 +190,7 @@ class Accounts:
 
     def __init__(self):
         self.lock, self.at, self.rows, self.tokens = threading.Lock(), 0.0, [], {}
+        self.refreshing, self.refreshed = {}, {}   # account id -> its refresh lock; when its token was last refreshed
 
     def _load(self):
         with self.lock:
@@ -217,9 +218,22 @@ class Accounts:
     def email(self, account_id):
         return self.row(account_id)["email"]
 
+    FORCE_MIN = 10   # seconds: a forced refresh right after another one hands out that one's fresh token
+
     def token(self, account_id, force=False):
+        """A Google access token for the account. One refresh per account at a time: requests that find it expired
+        together (the collector reads 8 messages at once), or get a 401 together (`force`), wait for that one refresh
+        and share its token, instead of each asking Google."""
+        with self.lock:
+            lock = self.refreshing.setdefault(account_id, threading.Lock())
+        with lock:
+            return self._token(account_id, force)
+
+    def _token(self, account_id, force):
         r = self.row(account_id)
         tok, exp = self.tokens.get(account_id, (None, 0))
+        if force and tok and time.time() - self.refreshed.get(account_id, 0) < self.FORCE_MIN:
+            return tok
         if tok and exp > time.time() + 60 and not force:
             return tok
         if not force and r["expires"] and r["expires"].timestamp() > time.time() + 120:
@@ -237,8 +251,20 @@ class Accounts:
             with urllib.request.urlopen("https://oauth2.googleapis.com/token", body, timeout=20) as resp:
                 d = json.load(resp)
         except urllib.error.HTTPError as e:
-            raise PermissionError(f"Google refused the login for {r['email']} ({e.code}): re-link it in Inbox Zero")
-        self.tokens[account_id] = (d["access_token"], time.time() + int(d.get("expires_in", 3600)))
+            if e.code == 429 or e.code >= 500:   # Google busy: nothing is wrong with the login, try again later
+                raise RuntimeError(f"Google's sign-in service is busy ({e.code}) for {r['email']}: trying again later") from None
+            raise PermissionError(f"Google refused the login for {r['email']} ({e.code}): re-link it in Inbox Zero") from None
+        except ValueError:   # not JSON
+            d = None
+        if not isinstance(d, dict) or not isinstance(d.get("access_token"), str) or not d["access_token"]:
+            raise PermissionError(f"Google answered the login refresh for {r['email']} without a token: re-link it in "
+                                  "Inbox Zero if this keeps happening")
+        try:
+            life = int(d.get("expires_in", 3600))
+        except (TypeError, ValueError):
+            life = 3600
+        self.tokens[account_id] = (d["access_token"], time.time() + life)
+        self.refreshed[account_id] = time.time()
         return d["access_token"]
 
 
