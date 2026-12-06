@@ -86,6 +86,29 @@ class InboxDelete(unittest.TestCase):
         self.assertEqual([(c[1], c[3]) for c in self.g.calls],
                          [("/messages/batchModify", {"ids": ["aa0001"], "addLabelIds": [], "removeLabelIds": ["TRASH"]})])
 
+    def test_a_message_already_in_trash_is_not_journaled_so_undo_cannot_pull_it_out(self):
+        # Delete on a "Spam & Trash" search result: moving it to Trash changes nothing, and a journal entry would let
+        # Undo take out of Trash mail that this Delete never put there
+        self.g.msg_labels["aa0001"] = ["TRASH"]
+        with self.assertRaises(ValueError) as e:
+            self.delete("aa0001")
+        self.assertIn("already in Trash", str(e.exception))
+        self.assertEqual(self.g.calls, [])
+        self.assertEqual(self.journal, {})
+
+    def test_labels_that_cannot_be_read_move_nothing(self):
+        real = self.g
+
+        def flaky(acc, path, method="GET", body=None, retry=True):
+            if "format=minimal" in path:
+                raise RuntimeError("Gmail GET /messages/aa0001: 503 Service Unavailable")
+            return real(acc, path, method, body, retry)
+        cleanup.gmail = flaky
+        with self.assertRaises(PermissionError):
+            self.delete("aa0001")
+        self.assertEqual(self.g.calls, [])
+        self.assertEqual(self.journal, {})
+
     def test_delete_needs_a_message_id(self):
         for mid in (None, "../x", 5):
             with self.assertRaises(ValueError, msg=mid):

@@ -680,7 +680,8 @@ def _record(acc_id, ids, add, remove):
 def trash_chosen(acc_id, ids):
     """The Inbox tab's Delete: these messages (not their whole thread: a thread holds your own replies and may hold
     other senders' mail) go to Trash, through the same guard and journal as every bulk change. Each message's real
-    sender is looked up first; if any is protected, one of your own addresses, or cannot be read, nothing is moved.
+    sender is looked up first; if any is protected, one of your own addresses, or cannot be read, nothing is moved. A
+    message already in Trash is left out and not journaled (Undo would take it out of Trash).
     Returns (count, action_log id for Undo, or None)."""
     ids = list(dict.fromkeys(ids))
     if not ids:
@@ -691,6 +692,15 @@ def trash_chosen(acc_id, ids):
         if not who.get(i):
             raise PermissionError("the sender of this email could not be read, so it was not moved to Trash: try again")
         guard_sender(who[i], prot)
+    # mail already in Trash (a "Spam & Trash" search result) is left out: moving it changes nothing, and a journal
+    # entry for it would let Undo take out of Trash mail this Delete never put there
+    try:
+        trashed = {i for i in ids if "TRASH" in gmail(acc_id, f"/messages/{i}?format=minimal").get("labelIds", [])}
+    except Exception:  # noqa: BLE001 - not known where it is: nothing moves
+        raise PermissionError("Gmail did not say where this email is, so it was not moved to Trash: try again") from None
+    ids = [i for i in ids if i not in trashed]
+    if not ids:
+        raise ValueError("this email is already in Trash")
     whose = sorted({who[i] for i in ids})
     _ACTION.note, _ACTION.logged = "delete from the Inbox tab (%s)" % ", ".join(whose)[:200], []
     try:
