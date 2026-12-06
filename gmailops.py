@@ -6,7 +6,7 @@ import contextlib, email.utils, os, re, threading, time, traceback, urllib.error
 from concurrent.futures import ThreadPoolExecutor
 
 from collector import CPOOL, SKIP, _store, qs
-from core import ACC, POOL, db, gmail, gmail_list, gmail_spare, header, label_id, log
+from core import ACC, POOL, db, gmail, gmail_list, gmail_spare, header, label_id, log, record_id
 from guard import (frm, guard_sender, is_protected, own_address, own_set, protected_set, removes_mail, sender_addr,
                    sender_matches, SENDER_KEY)
 from inbox import meta
@@ -384,7 +384,7 @@ def undo_action(d):
     claim this run holds (its undo_started_at), never one another run has taken since. A change older than UNDO_DAYS is
     refused even before the journal is pruned: Gmail may already have emptied that Trash. So is a change in an account
     that is no longer linked (or that ACCOUNT_OWNERS leaves out): it is not claimed, and Gmail is not called."""
-    aid = int(d.get("id") or 0)
+    aid = record_id(d.get("id"))
     live = [a["id"] for a in ACC.list()]
     with db() as c:
         row = c.execute("UPDATE unified.action_log SET undo_started_at = now() WHERE id = %s AND undone_at IS NULL "

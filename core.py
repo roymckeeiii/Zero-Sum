@@ -365,6 +365,17 @@ def gmail(account_id, path, method="GET", body=None, retry=True):
             raise
 
 
+def record_id(value):
+    """The id of one stored row (a journal entry, a rule backup) as a request sends it: a whole number, or its digits
+    as text. Anything else (true, a list, null, 7.5) is a bad request, raised as ValueError (400), never a server error
+    or a different row (int(true) is 1)."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}", value):
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < 2 ** 63:
+        raise ValueError("bad id")
+    return value
+
+
 def gmail_list(account_id, path, key_, limit):
     """Page through a Gmail list endpoint (messages, threads) up to `limit` items."""
     out, token = [], None

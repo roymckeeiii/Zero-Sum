@@ -38,7 +38,7 @@
 """
 import hashlib, json, os, threading
 
-from core import ACC, MASTER, db, label_id, labels, log, new_id, setting
+from core import ACC, MASTER, db, label_id, labels, log, new_id, record_id, setting
 from izdb import ACTION_FIELDS, ENUM, RULE_FIELDS, has_column  # the upstream columns this copies: declared in izdb.py
 
 MASTER_HINT = bool(MASTER)
@@ -564,7 +564,7 @@ def backups():
 def restore(d):
     """Put one backed-up rule back in its account, as it was when saved. What is there now is saved first; the rule
     is no longer managed by sync (its mapping and tick are removed), so the next sync does not overwrite it again."""
-    bid = int(d["id"])
+    bid = record_id(d.get("id"))
     accs = {a["id"]: a for a in ACC.list()}   # the master too: see backups()
     with LOCK:
         with db() as c:
