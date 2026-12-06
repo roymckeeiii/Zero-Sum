@@ -255,6 +255,7 @@ class Bucket:
         self.spare_after = 0.0   # spare() lets no other caller go before this (monotonic seconds)
 
     def take(self, cost):
+        cost = min(cost, self.RATE * 5)   # dearer than a full bucket (a low GMAIL_UNITS_PER_SEC): wait for it to fill
         while True:
             with self.lock:
                 now = time.monotonic()

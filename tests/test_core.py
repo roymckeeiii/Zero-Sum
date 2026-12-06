@@ -170,6 +170,17 @@ class Quota(unittest.TestCase):
             b.take(50)
         self.assertGreater(time.monotonic() - t, 0.8)
 
+    def test_a_call_dearer_than_the_whole_bucket_still_goes_at_a_low_rate(self):
+        # GMAIL_UNITS_PER_SEC=8 holds at most 40 units: a batchModify (50) used to wait for them forever
+        import threading
+        b = core.Bucket()
+        b.RATE, b.tokens, b.at = 8.0, 40.0, time.monotonic()
+        t = threading.Thread(target=b.take, args=(50,), daemon=True)
+        t.start()
+        t.join(3)
+        self.assertFalse(t.is_alive())
+        self.assertLess(b.tokens, 1.0)   # it took the whole bucket: the next call waits its turn
+
     def test_background_work_waits_for_spare_quota(self):
         b = core.Bucket()
         b.RATE, b.tokens, b.at = 1.0, 0.0, time.monotonic()   # another job has just spent it all
