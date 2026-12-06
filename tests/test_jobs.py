@@ -79,6 +79,35 @@ class AutoRules(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
 
 
+class CollectNow(unittest.TestCase):
+    """POST /api/collect ("Collect now" on the Cleanup tab)."""
+
+    def setUp(self):
+        self.started = []
+
+        class Thread:
+            def __init__(s, target, daemon=None):
+                s.target = target
+
+            def start(s):
+                self.started.append(s.target)
+        p = Patched(app.threading, Thread=Thread)
+        p.__enter__()
+        self.addCleanup(p.__exit__)
+
+    def test_it_starts_a_run_in_the_background(self):
+        self.assertEqual(app._collect({}), {"ok": True, "started": True})
+        self.assertEqual(self.started, [app.collector.collect_all])
+
+    def test_while_a_run_is_going_it_says_so_and_starts_nothing(self):
+        app.collector.COLLECT_LOCK.acquire()
+        try:
+            self.assertEqual(app._collect({}), {"ok": True, "started": False, "running": True})
+        finally:
+            app.collector.COLLECT_LOCK.release()
+        self.assertEqual(self.started, [])
+
+
 class LogAndSettings(unittest.TestCase):
     def test_log_writes_the_line_and_prunes_old_ones(self):
         db, out = Db(), io.StringIO()

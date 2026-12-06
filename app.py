@@ -75,6 +75,10 @@ def _auto(d):
 
 
 def _collect(d):
+    """Collect now. While a run is going (the 15-minute job, or an earlier click) a new one would return at once
+    (collect_all takes COLLECT_LOCK), so the answer says that instead of "started"."""
+    if collector.COLLECT_LOCK.locked():
+        return {"ok": True, "started": False, "running": True}
     threading.Thread(target=collector.collect_all, daemon=True).start()
     return {"ok": True, "started": True}
 

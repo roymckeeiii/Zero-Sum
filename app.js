@@ -525,7 +525,8 @@ $("#c-protect-btn").onclick = async () => {
   try { await api("/api/sender", { addr: v, action: "protect" }); $("#c-protect").value = ""; } catch (err) { alert(err.message); }
   loadSenders();
 };
-$("#c-collect").onclick = async () => { await api("/api/collect", {}).catch(() => {}); $("#c-status").textContent = "Collecting… refresh in a minute."; };
+$("#c-collect").onclick = async () => { const r = await api("/api/collect", {}).catch(() => null);
+  $("#c-status").textContent = r && r.running ? "A collection is already running: refresh in a minute." : "Collecting… refresh in a minute."; };
 
 /* Whole-word match, as the applied Gmail search subject:(word) does (guard.py subject_has): a substring test showed
    "Reorder now" as kept by "order", and Gmail then gave it the destructive action. */
