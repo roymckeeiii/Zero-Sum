@@ -801,24 +801,18 @@ def _batch(acc_id, ids, add=(), remove=(), record=True, sender=None, after_chunk
             gmail(acc_id, "/messages/batchModify", "POST",
                   {"ids": chunk, "addLabelIds": list(add), "removeLabelIds": list(remove)})
         except RuntimeError as e:
-            if not _trash_refused(e):   # rate limits, quota, other refusals: not a reason for 1,000 single calls
+            # some accounts refuse TRASH in batchModify: into Trash (or, on an undo, out of it) one by one, then the
+            # other labels. Rate limits, quota and other refusals are not a reason for 1,000 single calls.
+            one = None if not _trash_refused(e) else "trash" if "TRASH" in add else "untrash" if "TRASH" in remove else None
+            if one is None:
                 raise
-            if "TRASH" in add:
-                for mid in chunk:  # some accounts refuse TRASH in batchModify: trash one by one, then the other labels
-                    gmail(acc_id, f"/messages/{mid}/trash", "POST")
-                rest_add, rest_rem = [x for x in add if x != "TRASH"], list(remove)
-                if rest_add or rest_rem:
-                    gmail(acc_id, "/messages/batchModify", "POST",
-                          {"ids": chunk, "addLabelIds": rest_add, "removeLabelIds": rest_rem})
-            elif "TRASH" in remove:  # the same accounts, on an undo: out of Trash one by one, then the other labels
-                for mid in chunk:
-                    gmail(acc_id, f"/messages/{mid}/untrash", "POST")
-                rest_add, rest_rem = list(add), [x for x in remove if x != "TRASH"]
-                if rest_add or rest_rem:
-                    gmail(acc_id, "/messages/batchModify", "POST",
-                          {"ids": chunk, "addLabelIds": rest_add, "removeLabelIds": rest_rem})
-            else:
-                raise
+            for mid in chunk:
+                gmail(acc_id, f"/messages/{mid}/{one}", "POST")
+            rest_add = [x for x in add if x != "TRASH" or one != "trash"]
+            rest_rem = [x for x in remove if x != "TRASH" or one != "untrash"]
+            if rest_add or rest_rem:
+                gmail(acc_id, "/messages/batchModify", "POST",
+                      {"ids": chunk, "addLabelIds": rest_add, "removeLabelIds": rest_rem})
         if after_chunk:
             after_chunk()
     return len(ids)
