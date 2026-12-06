@@ -377,7 +377,8 @@ def progress(q=None):
             return int(gmail(a["id"], "/profile")["messagesTotal"])
         except Exception:  # noqa: BLE001 - not known: shown as "unknown", never as an empty mailbox
             return None
-    totals = dict(zip([a["id"] for a in ACC.list()], POOL.map(total, ACC.list())))
+    accs = ACC.list()   # read once: a reload of the account cache in between must not pair sizes with other accounts
+    totals = dict(zip([a["id"] for a in accs], POOL.map(total, accs)))
     known = [t for t in totals.values() if t is not None]
     live = list(totals)   # linked accounts only (ACCOUNT_OWNERS)
     with db() as c:
@@ -395,7 +396,7 @@ def progress(q=None):
             "senders": senders, "planned": planned, "background": background_on(),
             "callsToday": int(calls[0]) if calls else 0, "callCap": DAILY_CAP,
             "accounts": [{"email": a["email"], "collected": coll.get(a["id"], 0), "total": totals.get(a["id"])}
-                         for a in ACC.list()]}
+                         for a in accs]}
 
 
 def background_on():

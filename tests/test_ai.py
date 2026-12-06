@@ -251,6 +251,19 @@ class Progress(unittest.TestCase):
             g = ai.progress()
         self.assertEqual((g["mailboxTotal"], g["ai"]), (7, True))
 
+    def test_each_mailbox_size_is_its_own_account_even_if_the_account_list_reloads_meanwhile(self):
+        db = Db().on("SELECT count(*)", [(0,)]).on("FROM unified.msg GROUP BY 1", [])
+        sizes = {"acc1": 1000, "acc2": 30}
+        lists = iter([[0, 1], [1, 0], [1, 0], [1, 0]])   # the minute cache reloaded in another order (a renamed email)
+
+        class Reloading(Accounts):
+            def list(self):
+                return [dict(self.accs[k]) for k in next(lists)]
+        with Patched(ai, db=db, gmail=lambda acc, path, *a, **k: {"messagesTotal": sizes[acc]},
+                     ACC=Reloading("me@x.com", "two@x.com"), KEY="", setting=lambda k, d=None: d):
+            g = ai.progress()
+        self.assertEqual({a["email"]: a["total"] for a in g["accounts"]}, {"me@x.com": 1000, "two@x.com": 30})
+
     def test_the_background_analyst_cannot_be_turned_on_without_ai(self):
         stored = {}
         with Patched(ai, KEY="", set_setting=stored.__setitem__):
