@@ -651,5 +651,17 @@ class Adoption(World):
         self.assertEqual(len(out[0]["candidates"]), 4)
 
 
+class ProtectedList(unittest.TestCase):
+    def test_lists_protected_senders_in_key_order_with_iso_times(self):
+        import datetime
+        import actions
+        at = datetime.datetime(2026, 12, 1, 9, 30, tzinfo=datetime.timezone.utc)
+        db = Db().on("FROM unified.protected ORDER BY key", [("@shop.com", at), ("boss@x.com", at)])
+        with Patched(actions, db=db):
+            self.assertEqual(actions.protected_list(), [{"key": "@shop.com", "at": "2026-12-01T09:30:00+00:00"},
+                                                        {"key": "boss@x.com", "at": "2026-12-01T09:30:00+00:00"}])
+        self.assertIn("ORDER BY key", db.sql[0][0])
+
+
 if __name__ == "__main__":
     unittest.main()

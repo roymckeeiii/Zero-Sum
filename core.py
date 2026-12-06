@@ -381,7 +381,7 @@ def gmail(account_id, path, method="GET", body=None, retry=True):
             err = RuntimeError(f"Gmail {method} {path.split('?')[0]}: {e.code} {detail}")
             err.retried = maybe_applied   # this answer came to a repeat of a try that may have been applied
             raise err from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
             # no answer at all (reset, timeout, DNS): a read is simply asked again; a change is not, since Gmail may
             # have applied it before the connection dropped, and the caller decides what to do about that
             if method == "GET" and attempt < 5:

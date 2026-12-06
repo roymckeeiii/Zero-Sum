@@ -192,6 +192,29 @@ class DeepHealth(unittest.TestCase):
             app._deep.update(at=0.0, result=None)
 
 
+class CheckOnAFreshConnection(unittest.TestCase):
+    """izdb.check: the contract on a fresh connection, with the ACCOUNT_OWNERS columns required only when it is set."""
+
+    def test_it_checks_owner_columns_only_when_owners_are_set(self):
+        import core
+        seen = []
+        fake = Db()
+        for owners, want in (([], False), (["me@x.com"], True)):
+            with Patched(core, db=fake, OWNERS=owners), \
+                    Patched(izdb, problems=lambda c, owner_scope=False: seen.append((c, owner_scope)) or ["p"]):
+                self.assertEqual(izdb.check(), ["p"])
+        self.assertEqual(seen, [(fake, False), (fake, True)])
+
+    def test_a_database_that_cannot_be_reached_raises(self):
+        import core
+
+        def down():
+            raise OSError("connection refused")
+        with Patched(core, db=down):
+            with self.assertRaises(OSError):
+                izdb.check()
+
+
 SCHEMA_OLD = '''
 model Newsletter {
   id        String   @id @default(cuid())
