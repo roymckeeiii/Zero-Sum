@@ -124,6 +124,19 @@ class Retry(unittest.TestCase):
         self.assertEqual(len(seen), 1)
 
 
+class Paging(unittest.TestCase):
+    def test_the_page_token_is_sent_url_quoted_and_paging_stops_at_the_limit(self):
+        # Gmail page tokens are opaque: one with "+", "/" or "=" must reach Gmail as it was given, not as a space or a
+        # new query parameter
+        pages, asked = iter([{"messages": [{"id": "a"}] * 500, "nextPageToken": "x+y/z=&q=1"},
+                             {"messages": [{"id": "b"}] * 500, "nextPageToken": "more"}]), []
+        with Patched(core, gmail=lambda acc, path: asked.append(path) or next(pages)):
+            got = core.gmail_list("acc", "/messages?q=in%3Ainbox", "messages", 700)
+        self.assertEqual(asked, ["/messages?q=in%3Ainbox&maxResults=500",
+                                 "/messages?q=in%3Ainbox&maxResults=200&pageToken=x%2By%2Fz%3D%26q%3D1"])
+        self.assertEqual(len(got), 1000)   # a page is kept whole; no third page is asked for
+
+
 class Documented(unittest.TestCase):
     def test_the_readme_says_what_is_asked_again(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -4,6 +4,7 @@ on existing mail), protection, the Quarantine tab, word plans and their preview.
 POST when the sender supports it; other links are returned for the user to open, since this app never sends email."""
 import http.client, ipaddress, os, re, socket, ssl, threading, urllib.parse
 
+import ai
 from aisort import start_ai_sort, stop_automation
 from collector import BACKFILL_DAYS, collect_status, qs
 from core import ACC, POOL, db, gmail, gmail_list, label_id, log, new_id
@@ -835,7 +836,7 @@ def apply_plan(d):
     if destructive - {"keep"} and own_address(addr):
         raise PermissionError(f"{addr} is one of your own accounts: its mail is never cleaned up")
     if d.get("mode") == "ai":  # AI sort: each email judged by the rule, now (background) and every collector run
-        rule = re.sub(r"\s+", " ", str(d.get("rule") or ""))[:400]
+        rule = ai.clean_rule(d.get("rule"))
         if not rule:
             raise ValueError("write what to keep first")
         stale = []

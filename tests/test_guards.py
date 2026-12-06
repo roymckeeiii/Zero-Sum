@@ -724,6 +724,34 @@ class TrashFallback(World):
         self.assertEqual(self.g.changes("batchModify")[-1][3],
                          {"ids": ["aa11bb", "aa22cc"], "addLabelIds": [], "removeLabelIds": ["Label_Q"]})
 
+    def test_on_an_undo_the_same_refusal_untrashes_one_by_one_and_still_puts_inbox_back(self):
+        real = self.g
+
+        def gmail(acc, path, method="GET", body=None, retry=True):
+            if path == "/messages/batchModify" and "TRASH" in body["removeLabelIds"]:
+                real.calls.append((acc, path, method, body))
+                raise RuntimeError("Gmail POST /messages/batchModify: 400 Invalid label: TRASH")
+            return real(acc, path, method, body)
+        with Patched(cleanup, gmail=gmail):
+            cleanup._batch("acc1", ["aa11bb", "aa22cc"], add=["INBOX"], remove=["TRASH"], record=False)
+        self.assertEqual([c[1] for c in self.g.changes("/untrash")],
+                         ["/messages/aa11bb/untrash", "/messages/aa22cc/untrash"])
+        self.assertEqual(self.g.changes("/trash"), [])
+        self.assertEqual(self.g.changes("batchModify")[-1][3],
+                         {"ids": ["aa11bb", "aa22cc"], "addLabelIds": ["INBOX"], "removeLabelIds": []})
+
+    def test_a_refusal_of_another_label_is_raised(self):
+        real = self.g
+
+        def gmail(acc, path, method="GET", body=None, retry=True):
+            if path == "/messages/batchModify":
+                real.calls.append((acc, path, method, body))
+                raise RuntimeError("Gmail POST /messages/batchModify: 400 Invalid label: Label_Q")
+            return real(acc, path, method, body)
+        with Patched(cleanup, gmail=gmail), self.assertRaises(RuntimeError):
+            cleanup._batch("acc1", ["aa11bb"], add=["STARRED"], remove=["Label_Q"])
+        self.assertEqual(self.g.changes("trash"), [])
+
 
 class JudgedOnce(World):
     """New mail is looked at again in the next run's one-hour overlap: a message judged under a rule is not judged

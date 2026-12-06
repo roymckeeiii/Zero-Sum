@@ -228,7 +228,9 @@ def stop_ai_sort(d):
 
 
 def classify_preview(d):
-    """Tag the 20 most recent emails of a sender with the rule, for the plan preview."""
+    """Tag the 20 most recent emails of a sender with the rule, for the plan preview. No rule, or no AI: refused before
+    any mail is read."""
+    ai.check_rule(d.get("rule"))
     items = sender_recent({"addr": [str(d.get("addr") or "")], "n": ["20"]})["items"]
     verdicts = ai.classify(d.get("rule"), [(it["subject"], it["snippet"]) for it in items])
     return {"verdicts": {it["id"]: v for it, v in zip(items, verdicts)}}

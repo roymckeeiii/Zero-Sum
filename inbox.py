@@ -252,7 +252,7 @@ def message(q):
 ACTIONS = {"archive": {"removeLabelIds": ["INBOX"]}, "inbox": {"addLabelIds": ["INBOX"]},
            "read": {"removeLabelIds": ["UNREAD"]}, "unread": {"addLabelIds": ["UNREAD"]},
            "star": {"addLabelIds": ["STARRED"]}, "unstar": {"removeLabelIds": ["STARRED"]},
-           "delete": None, "undelete": None}
+           "delete": None}
 
 
 def _gmail_id(value):
@@ -276,9 +276,7 @@ def action(d):
             raise PermissionError("this email was not moved to Trash: its sender is protected or could not be checked")
         _meta.pop((acc, mid), None)
         return {"ok": True, "count": n, "undo": undo}
-    if act == "undelete":
-        gmail(acc, f"/threads/{tid}/untrash", "POST")
-    elif act in ("star", "unstar") and mid:
+    if act in ("star", "unstar") and mid:
         gmail(acc, f"/messages/{mid}/modify", "POST", ACTIONS[act])  # Gmail stars one message
     else:
         gmail(acc, f"/threads/{tid}/modify", "POST", ACTIONS[act])

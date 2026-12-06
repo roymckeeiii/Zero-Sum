@@ -6,7 +6,7 @@ import contextlib, email.utils, os, re, threading, time, traceback, urllib.error
 from concurrent.futures import ThreadPoolExecutor
 
 from collector import CPOOL, SKIP, _store, qs
-from core import ACC, POOL, db, gmail, gmail_list, gmail_spare, header, label_id, log
+from core import ACC, POOL, db, gmail, gmail_list, gmail_spare, header, label_id, log, record_id
 from guard import (frm, guard_sender, is_protected, own_address, own_set, protected_set, removes_mail, sender_addr,
                    sender_matches, SENDER_KEY)
 from inbox import meta
@@ -358,14 +358,16 @@ def adopt_filters(d=None):
 
 
 def undo_list(q=None):
-    """Bulk changes of the last UNDO_DAYS days, newest first, for the Undo list."""
+    """Bulk changes of the last UNDO_DAYS days, newest first, for the Undo list. Only the linked accounts' (ACC):
+    the journal keeps the rows of an account unlinked in Inbox Zero or left out by ACCOUNT_OWNERS since, and those
+    are neither shown (with their raw account id) nor undone (undo_action)."""
+    names = {a["id"]: a["email"] for a in ACC.list()}
     with db() as c:
         rows = c.execute("SELECT id, at, account_id, note, add_labels, remove_labels, cardinality(ids), undone_at "
                          "FROM unified.action_log WHERE at > now() - make_interval(days => %s) "
-                         "ORDER BY id DESC LIMIT 60", (UNDO_DAYS,)).fetchall()
-    names = {a["id"]: a["email"] for a in ACC.list()}
+                         "AND account_id = ANY(%s) ORDER BY id DESC LIMIT 60", (UNDO_DAYS, list(names))).fetchall()
     return {"days": UNDO_DAYS, "actions": [
-        {"id": i, "at": at.isoformat(), "email": names.get(acc, acc), "note": note, "add": add, "remove": rem,
+        {"id": i, "at": at.isoformat(), "email": names[acc], "note": note, "add": add, "remove": rem,
          "count": n, "undone": undone.isoformat() if undone else None}
         for i, at, acc, note, add, rem, n, undone in rows]}
 
@@ -380,17 +382,20 @@ def undo_action(d):
     be tried again; if the process dies midway (a restart during a long undo), the claim lapses after UNDO_LEASE_MIN
     minutes and Undo can be run again (putting labels back is safe to repeat). Renewing and releasing only touch the
     claim this run holds (its undo_started_at), never one another run has taken since. A change older than UNDO_DAYS is
-    refused even before the journal is pruned: Gmail may already have emptied that Trash."""
-    aid = int(d.get("id") or 0)
+    refused even before the journal is pruned: Gmail may already have emptied that Trash. So is a change in an account
+    that is no longer linked (or that ACCOUNT_OWNERS leaves out): it is not claimed, and Gmail is not called."""
+    aid = record_id(d.get("id"))
+    live = [a["id"] for a in ACC.list()]
     with db() as c:
         row = c.execute("UPDATE unified.action_log SET undo_started_at = now() WHERE id = %s AND undone_at IS NULL "
                         "AND (undo_started_at IS NULL OR undo_started_at < now() - make_interval(mins => %s)) "
-                        "AND at > now() - make_interval(days => %s) "
+                        "AND at > now() - make_interval(days => %s) AND account_id = ANY(%s) "
                         "RETURNING account_id, add_labels, remove_labels, ids, undo_started_at",
-                        (aid, UNDO_LEASE_MIN, UNDO_DAYS)).fetchone()
+                        (aid, UNDO_LEASE_MIN, UNDO_DAYS, live)).fetchone()
         if not row:
             seen = c.execute("SELECT undone_at, undo_started_at FROM unified.action_log WHERE id = %s "
-                             "AND at > now() - make_interval(days => %s)", (aid, UNDO_DAYS)).fetchone()
+                             "AND at > now() - make_interval(days => %s) AND account_id = ANY(%s)",
+                             (aid, UNDO_DAYS, live)).fetchone()
     if not row:
         raise ValueError("already undone" if seen and seen[0] else
                          "being undone right now (try again in a few minutes if it does not finish)" if seen and seen[1]
@@ -675,7 +680,8 @@ def _record(acc_id, ids, add, remove):
 def trash_chosen(acc_id, ids):
     """The Inbox tab's Delete: these messages (not their whole thread: a thread holds your own replies and may hold
     other senders' mail) go to Trash, through the same guard and journal as every bulk change. Each message's real
-    sender is looked up first; if any is protected, one of your own addresses, or cannot be read, nothing is moved.
+    sender is looked up first; if any is protected, one of your own addresses, or cannot be read, nothing is moved. A
+    message already in Trash is left out and not journaled (Undo would take it out of Trash).
     Returns (count, action_log id for Undo, or None)."""
     ids = list(dict.fromkeys(ids))
     if not ids:
@@ -686,6 +692,15 @@ def trash_chosen(acc_id, ids):
         if not who.get(i):
             raise PermissionError("the sender of this email could not be read, so it was not moved to Trash: try again")
         guard_sender(who[i], prot)
+    # mail already in Trash (a "Spam & Trash" search result) is left out: moving it changes nothing, and a journal
+    # entry for it would let Undo take out of Trash mail this Delete never put there
+    try:
+        trashed = {i for i in ids if "TRASH" in gmail(acc_id, f"/messages/{i}?format=minimal").get("labelIds", [])}
+    except Exception:  # noqa: BLE001 - not known where it is: nothing moves
+        raise PermissionError("Gmail did not say where this email is, so it was not moved to Trash: try again") from None
+    ids = [i for i in ids if i not in trashed]
+    if not ids:
+        raise ValueError("this email is already in Trash")
     whose = sorted({who[i] for i in ids})
     _ACTION.note, _ACTION.logged = "delete from the Inbox tab (%s)" % ", ".join(whose)[:200], []
     try:
@@ -786,24 +801,18 @@ def _batch(acc_id, ids, add=(), remove=(), record=True, sender=None, after_chunk
             gmail(acc_id, "/messages/batchModify", "POST",
                   {"ids": chunk, "addLabelIds": list(add), "removeLabelIds": list(remove)})
         except RuntimeError as e:
-            if not _trash_refused(e):   # rate limits, quota, other refusals: not a reason for 1,000 single calls
+            # some accounts refuse TRASH in batchModify: into Trash (or, on an undo, out of it) one by one, then the
+            # other labels. Rate limits, quota and other refusals are not a reason for 1,000 single calls.
+            one = None if not _trash_refused(e) else "trash" if "TRASH" in add else "untrash" if "TRASH" in remove else None
+            if one is None:
                 raise
-            if "TRASH" in add:
-                for mid in chunk:  # some accounts refuse TRASH in batchModify: trash one by one, then the other labels
-                    gmail(acc_id, f"/messages/{mid}/trash", "POST")
-                rest_add, rest_rem = [x for x in add if x != "TRASH"], list(remove)
-                if rest_add or rest_rem:
-                    gmail(acc_id, "/messages/batchModify", "POST",
-                          {"ids": chunk, "addLabelIds": rest_add, "removeLabelIds": rest_rem})
-            elif "TRASH" in remove:  # the same accounts, on an undo: out of Trash one by one, then the other labels
-                for mid in chunk:
-                    gmail(acc_id, f"/messages/{mid}/untrash", "POST")
-                rest_add, rest_rem = list(add), [x for x in remove if x != "TRASH"]
-                if rest_add or rest_rem:
-                    gmail(acc_id, "/messages/batchModify", "POST",
-                          {"ids": chunk, "addLabelIds": rest_add, "removeLabelIds": rest_rem})
-            else:
-                raise
+            for mid in chunk:
+                gmail(acc_id, f"/messages/{mid}/{one}", "POST")
+            rest_add = [x for x in add if x != "TRASH" or one != "trash"]
+            rest_rem = [x for x in remove if x != "TRASH" or one != "untrash"]
+            if rest_add or rest_rem:
+                gmail(acc_id, "/messages/batchModify", "POST",
+                      {"ids": chunk, "addLabelIds": rest_add, "removeLabelIds": rest_rem})
         if after_chunk:
             after_chunk()
     return len(ids)
