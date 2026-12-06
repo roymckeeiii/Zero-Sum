@@ -195,7 +195,8 @@ function toast(html, label, fn) {
 // where a tracking pixel would tell its sender when and from where it was read
 function frameDoc(m, images) {
   const imgs = images ? "img-src https: data:;" : "img-src data:;";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
+  // DNS prefetch is not covered by CSP: a <link rel="dns-prefetch"> in the mail would tell its sender it was opened
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy"
     content="default-src 'none'; style-src 'unsafe-inline'; ${imgs} font-src data:"><base target="_blank">
     <style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#1d2330;word-wrap:break-word}img{max-width:100%;height:auto}</style>
     </head><body>${m.body}</body></html>`;
@@ -449,7 +450,7 @@ function recentList(items, tag) {
   return `<div class="peek">` + items.map((it) => {
     const t = tag ? tag(it) : null;
     return `<div class="pm">${acctChip(it.account, it.email)}<span class="s"><b>${esc(it.subject)}</b> <span class="note">${esc(it.snippet)}</span></span>
-      ${t ? `<span class="chip act-${t.action}">${esc(t.text)}</span>` : ""}<span class="note">${when(it.ts)}</span></div>`;
+      ${t ? `<span class="chip act-${esc(t.action)}">${esc(t.text)}</span>` : ""}<span class="note">${when(it.ts)}</span></div>`;
   }).join("") + "</div>";
 }
 async function togglePeek(row, addr, cols) {
@@ -617,7 +618,7 @@ function planCard(p, i) {
       <div class="g"><span class="gl note">Everything else</span><span class="gw note">mail that matches no group above</span>
         ${gactSel(p.default, 'data-f="default" aria-label="What happens to everything else"')}<span></span></div>
       <button data-pa="add-g" data-i="${i}">+ Add group</button>
-      <span class="note">In the sample of ${p.sampled}: ${Object.entries(sampleCounts).map(([k, n]) => `${esc(k)}: ${n}`).join(" · ")}</span></div>
+      <span class="note">In the sample of ${esc(p.sampled)}: ${Object.entries(sampleCounts).map(([k, n]) => `${esc(k)}: ${n}`).join(" · ")}</span></div>
       <details data-i="${i}"><summary>Preview the 20 most recent emails and what each would get</summary><div class="pv"></div></details>`)}</div>`;
 }
 function readCard(i) {  // editor state back into S.plans[i]
