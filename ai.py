@@ -114,6 +114,17 @@ Answer with JSON only:
  "keep_rule": "", "reason": "one short sentence for the user"}"""
 GROUP_ACTIONS = ("keep", "archive", "quarantine", "delete")
 _running = {"busy": False, "done": 0, "total": 0, "error": None}
+_running_lock = threading.Lock()
+
+
+def _claim(total):
+    """Mark an analysis of `total` senders as running, unless one already is: the check and the mark are one step, so
+    two clicks (or a click and the background analyst) cannot both start one. False when one is running."""
+    with _running_lock:
+        if _running["busy"]:
+            return False
+        _running.update(busy=True, done=0, total=total, error=None)
+        return True
 
 
 def _clean_words(ws):
@@ -216,15 +227,19 @@ def _save(addr, plan, status="new"):
                   "SET plan = EXCLUDED.plan, status = EXCLUDED.status, updated_at = now()", (addr, json.dumps(plan), status))
 
 
-def _analyze(addrs):
-    _running.update(busy=True, done=0, total=len(addrs), error=None)
+def _analyze(addrs, claimed=False):
+    """Plan these senders, 3 at a time. `claimed`: the caller already marked the analysis running (_claim); otherwise
+    it is marked here, and nothing is done while another analysis runs."""
+    if not claimed and not _claim(len(addrs)):
+        return
     try:
         def one(addr):
             try:
                 _save(addr, make_plan(addr))
             except Exception as e:  # noqa: BLE001 - keep going with the other senders
                 _running["error"] = f"{addr}: {str(e)[:150]}"
-            _running["done"] += 1
+            with _running_lock:   # three workers count at once
+                _running["done"] += 1
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(one, addrs))
     finally:
@@ -236,7 +251,7 @@ def analyze(d):
     Runs in the background; the page polls plans()."""
     if not KEY:
         raise PermissionError("AI is not configured: set OPENROUTER_API_KEY (and optionally AI_MODEL)")
-    if _running["busy"]:
+    if _running["busy"]:   # checked again, together with the mark, by _claim below
         return {"started": False, "running": _running}
     if d.get("addr"):  # re-analyze one sender
         addrs = [sender_addr(d["addr"])]
@@ -250,7 +265,13 @@ def analyze(d):
                 "AND NOT EXISTS (SELECT 1 FROM \"Newsletter\" nl WHERE lower(nl.email) = m.from_addr AND nl.status IS NOT NULL) "
                 "GROUP BY 1 ORDER BY count(*) DESC LIMIT %s", ([a["id"] for a in ACC.list()], n * 2)).fetchall()
         addrs = [r[0] for r in rows if not is_protected(r[0], prot)][:n]
-    threading.Thread(target=_analyze, args=(addrs,), daemon=True).start()
+    if not _claim(len(addrs)):   # another click or the background analyst got there while the senders were picked
+        return {"started": False, "running": _running}
+    try:
+        threading.Thread(target=_analyze, args=(addrs, True), daemon=True).start()
+    except Exception:
+        _running["busy"] = False
+        raise
     return {"started": True, "senders": len(addrs)}
 
 

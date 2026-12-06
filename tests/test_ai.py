@@ -273,6 +273,44 @@ class Progress(unittest.TestCase):
         self.assertEqual(stored, {"ai_background": "0"})
 
 
+class AnalyzeOnce(unittest.TestCase):
+    """One analysis at a time: a second click on Analyze, or the background analyst, while one is starting or
+    running plans nobody twice and spends no second round of AI calls."""
+
+    def setUp(self):
+        self.threads, self.planned, test = [], [], self
+
+        class Thread:   # started, not run: the analysis waits until the test runs it
+            def __init__(self, target, args=(), daemon=None):
+                self.target, self.args = target, args
+
+            def start(self):
+                test.threads.append(self)
+        db = Db().on("SELECT m.from_addr FROM unified.msg m", [("a@shop.com",), ("b@shop.com",)])
+        p = Patched(ai, db=db, KEY="k", ACC=Accounts("me@x.com"), protected_set=lambda: set(),
+                    threading=__import__("types").SimpleNamespace(Thread=Thread),
+                    make_plan=lambda addr: self.planned.append(addr) or {}, _save=lambda addr, plan: None)
+        p.__enter__()
+        self.addCleanup(p.__exit__)
+        self.addCleanup(ai._running.update, busy=False, done=0, total=0, error=None)
+
+    def test_a_second_click_before_the_first_analysis_starts_is_refused(self):
+        self.assertEqual(ai.analyze({}), {"started": True, "senders": 2})
+        self.assertFalse(ai.analyze({})["started"])
+        self.assertFalse(ai.analyze({"addr": "c@shop.com"})["started"])
+        self.assertEqual(len(self.threads), 1)
+        self.threads[0].target(*self.threads[0].args)
+        self.assertEqual(sorted(self.planned), ["a@shop.com", "b@shop.com"])
+        self.assertEqual((ai._running["busy"], ai._running["done"], ai._running["total"]), (False, 2, 2))
+        self.assertTrue(ai.analyze({})["started"])   # finished: the next click starts again
+
+    def test_the_background_analyst_waits_for_a_started_analysis(self):
+        ai.analyze({})
+        ai._analyze(["big@shop.com"])                 # the collector's run, between the click and the thread starting
+        self.assertEqual(self.planned, [])
+        self.assertTrue(ai._running["busy"])          # and it did not mark the clicked analysis finished
+
+
 @unittest.skipUnless(__import__("shutil").which("node"), "node not installed")
 class Texts(unittest.TestCase):
     def test_ai_cleanup_texts(self):
