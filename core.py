@@ -370,7 +370,7 @@ def gmail_list(account_id, path, key_, limit):
     out, token = [], None
     sep = "&" if "?" in path else "?"
     while len(out) < limit:
-        p = f"{path}{sep}maxResults={min(500, limit - len(out))}" + (f"&pageToken={token}" if token else "")
+        p = f"{path}{sep}maxResults={min(500, limit - len(out))}" + (f"&pageToken={urllib.parse.quote(token, safe='')}" if token else "")
         d = gmail(account_id, p)
         out += d.get(key_, [])
         token = d.get("nextPageToken")
