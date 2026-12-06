@@ -27,6 +27,11 @@ ALLOWED = {e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split
 AUTH_HEADER = os.environ.get("AUTH_EMAIL_HEADER", "Cf-Access-Authenticated-User-Email")
 HEADER_TRUST = os.environ.get("ALLOW_HEADER_TRUST", "").strip() == "1"  # local development only: see sign_in_mode
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "").strip() or "127.0.0.1"
+# Header mode only: the host names a request may be addressed to, besides localhost, 127.0.0.1 and [::1]. A web page
+# can point its own host name at 127.0.0.1 (DNS rebinding) and then send any header, the e-mail header included; its
+# requests still name its host. DEFAULT - Roy may change: loopback names only (set TRUSTED_HOSTS to add more).
+TRUSTED_HOSTS = {h.strip().lower() for h in os.environ.get("TRUSTED_HOSTS", "").split(",") if h.strip()}
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 INBOX_ZERO_URL = os.environ.get("INBOX_ZERO_URL", "").rstrip("/")
 # Largest POST body read. Protect-many takes up to 2000 pasted senders (with CSV notes), far more than the 20 KB once
 # read here: a longer paste was cut short and failed as "bad json".
@@ -220,11 +225,19 @@ class H(BaseHTTPRequestHandler):
         self.send(code, body)
         self.drain(DRAIN_408)
 
+    def local_host(self):
+        """Is the request addressed to this machine by name (Host: localhost, 127.0.0.1, [::1] or a TRUSTED_HOSTS
+        name, any port)? Used in header mode, against DNS rebinding."""
+        host = (self.headers.get("Host") or "").strip().lower()
+        name = host if host.startswith("[") and host.endswith("]") else (
+            host[:host.index("]") + 1] if host.startswith("[") else host.rsplit(":", 1)[0])
+        return name in LOOPBACK_HOSTS or name in TRUSTED_HOSTS
+
     def allowed(self, body_follows=False):
         if access.ENABLED:   # the signed Access token decides; the plain email header is not trusted
             user = access.email_from(self.headers.get("Cf-Access-Jwt-Assertion"))
         elif HEADER_TRUST:   # explicit override: whoever can reach the port can write this header
-            user = (self.headers.get(AUTH_HEADER) or "").lower()
+            user = (self.headers.get(AUTH_HEADER) or "").lower() if self.local_host() else None
         else:                # neither configured: nobody is signed in (the process refuses to start like this)
             user = None
         if user and user in ALLOWED:

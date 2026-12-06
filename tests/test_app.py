@@ -84,6 +84,25 @@ class Gate(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/config", {HDR: "eve@x.com"})[0], 403)
         self.assertEqual(self.call("GET", "/api/config", {})[0], 403)
 
+    def test_header_mode_answers_only_requests_addressed_to_this_machine(self):
+        # DNS rebinding: a web page whose host name now points at 127.0.0.1 is "same origin" with this port and may set
+        # any header it likes, the e-mail header included. Its requests still carry its own host name.
+        self.mode(token=False, header=True)
+        for host in ("evil.example", "evil.example:8080", "127.0.0.1.evil.example", "localhost.evil.example"):
+            self.assertEqual(self.call("GET", "/api/config", {HDR: ME, "Host": host})[0], 403, host)
+            self.assertEqual(self.call("POST", "/api/sender", {HDR: ME, "Host": host, "X-Requested-With": "zero-sum"}, {})[0],
+                             403, host)
+        self.assertEqual(self.ran, [])
+        for host in ("localhost", "localhost:8080", "127.0.0.1:8080", "[::1]:8080", "LOCALHOST:1"):
+            self.assertEqual(self.call("GET", "/api/config", {HDR: ME, "Host": host})[0], 200, host)
+        with Patched(app, TRUSTED_HOSTS={"dev.lan"}):   # another name the developer reaches it by
+            self.assertEqual(self.call("GET", "/api/config", {HDR: ME, "Host": "dev.lan:8080"})[0], 200)
+
+    def test_token_mode_does_not_look_at_the_host_name(self):
+        self.mode(token=True, header=False)   # the signed token is bound to the Access application, not to a host
+        self.assertEqual(self.call("GET", "/api/config", {"Cf-Access-Jwt-Assertion": "good", "Host": "zs.example.com"})[0],
+                         200)
+
     def test_a_post_needs_the_custom_header_and_a_known_path(self):
         self.mode(token=True, header=False)
         tok = {"Cf-Access-Jwt-Assertion": "good"}

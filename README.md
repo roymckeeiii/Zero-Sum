@@ -373,6 +373,7 @@ All settings are environment variables; see [`.env.example`](.env.example).
 | `ALLOWED_EMAILS` | required | comma-separated addresses allowed in |
 | `ACCOUNT_OWNERS` | unset | comma-separated Inbox Zero user ids and/or login e-mails: only their linked mailboxes are used. Unset = every Google mailbox in the Inbox Zero database (fine for a single-user instance). Set it when other people also sign in to your Inbox Zero. |
 | `ALLOW_HEADER_TRUST` | unset | `1` = start without Access token verification and believe `AUTH_EMAIL_HEADER`. Local development only. |
+| `TRUSTED_HOSTS` | empty | only with `ALLOW_HEADER_TRUST=1`: host names (comma-separated) a request may be addressed to besides `localhost`, `127.0.0.1` and `[::1]`; any other `Host` is refused, so a web page that points its own name at your machine (DNS rebinding) cannot send the e-mail header |
 | `AUTH_EMAIL_HEADER` | `Cf-Access-Authenticated-User-Email` | only with `ALLOW_HEADER_TRUST=1`: header your proxy sets (oauth2-proxy: `X-Forwarded-Email`) |
 | `LISTEN_HOST` | `127.0.0.1` (image: `0.0.0.0`) | address the server binds to; in a container the published port decides who can reach it |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | unset | behind Cloudflare Access: your team domain (`<team>.cloudflareaccess.com`) and the Access application's AUD tag. With both set, Zero Sum verifies the signed `Cf-Access-Jwt-Assertion` token and takes the user from it; the plain e-mail header is ignored. Required unless `ALLOW_HEADER_TRUST=1`. |
