@@ -28,10 +28,11 @@ ignore = [
 
 [tool.mypy]
 # Gradual: the app's modules are type-checked inside unannotated functions too (check_untyped_defs), without asking
-# for annotations everywhere. tests/ is not checked.
+# for annotations everywhere. Of tests/, only the shared fakes are checked (the test modules monkeypatch too much).
 python_version = "3.12"
 files = ["access.py", "actions.py", "ai.py", "aisort.py", "analytics.py", "app.py", "cleanup.py", "collector.py",
-         "core.py", "gmailops.py", "guard.py", "inbox.py", "izdb.py", "rulesync.py", "tools/check_upstream.py"]
+         "core.py", "gmailops.py", "guard.py", "inbox.py", "izdb.py", "rulesync.py", "tools/check_upstream.py",
+         "tests/fakes.py"]
 check_untyped_defs = true
 warn_redundant_casts = true
 warn_unused_ignores = true
@@ -39,9 +40,10 @@ strict_equality = true
 cache_dir = "/dev/null"
 ignore_missing_imports = true
 
-# Stricter for the sign-in check and the Inbox Zero schema contract: every function annotated, no bare generics.
+# Stricter for the sign-in check, the Inbox Zero schema contract and the fakes every test relies on: every function
+# annotated, no bare generics.
 [[tool.mypy.overrides]]
-module = ["access", "izdb"]
+module = ["access", "izdb", "fakes"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 disallow_any_generics = true

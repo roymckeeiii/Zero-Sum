@@ -1,15 +1,25 @@
-"""Stand-ins for Postgres and Gmail, shared by the tests. Nothing here opens a socket."""
+"""Stand-ins for Postgres and Gmail, shared by the tests. Nothing here opens a socket. Fully annotated and checked by
+mypy (pyproject.toml), like access.py and izdb.py."""
 import re
+import types
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, Literal, Self
+
+Row = tuple[Any, ...]
+Params = Sequence[Any] | None
+# what Db.on() answers with: fixed rows, or a function of the statement's parameters that returns them
+Rows = Iterable[Row] | Callable[[Any], Iterable[Row] | None] | None
+FilterRow = tuple[str, str, str, str, str]   # account, filter id, address, kind, source
 
 
 class Result:
-    def __init__(self, rows):
-        self.rows = list(rows or [])
+    def __init__(self, rows: Iterable[Row] | None) -> None:
+        self.rows: list[Row] = list(rows or [])
 
-    def fetchall(self):
+    def fetchall(self) -> list[Row]:
         return list(self.rows)
 
-    def fetchone(self):
+    def fetchone(self) -> Row | None:
         return self.rows[0] if self.rows else None
 
 
@@ -18,44 +28,48 @@ class Db:
     the first handler whose text occurs in the SQL (`on("FROM unified.msg", rows_or_function)`), else with no rows.
     Every statement is kept in .sql as (text, params)."""
 
-    def __init__(self):
-        self.sql, self.handlers, self.filters, self.protected, self.commits, self.open = [], [], [], set(), 0, 0
-        self.seen = {}   # unified.sender_seen: (account, message id) -> sender read from Gmail (None: could not)
+    def __init__(self) -> None:
+        self.sql: list[tuple[str, Params]] = []
+        self.handlers: list[tuple[str, Rows]] = []
+        self.filters: list[FilterRow] = []
+        self.protected: set[str] = set()
+        self.commits, self.open = 0, 0
+        self.seen: dict[tuple[str, str], str | None] = {}   # unified.sender_seen: (account, message id) -> sender read from Gmail (None: could not)
 
-    def on(self, text, rows):
+    def on(self, text: str, rows: Rows) -> Self:
         self.handlers.insert(0, (text, rows))
         return self
 
-    def __call__(self):
+    def __call__(self) -> Self:
         return self
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         self.open += 1   # how many `with db()` blocks (connections, transactions) are open right now
         return self
 
-    def __exit__(self, *a):
+    def __exit__(self, *a: object) -> Literal[False]:
         self.open -= 1
         return False
 
-    def cursor(self):
+    def cursor(self) -> Self:
         return self
 
-    def commit(self):
+    def commit(self) -> None:
         self.commits += 1
 
-    def executemany(self, sql, rows):
+    def executemany(self, sql: str, rows: Iterable[Params]) -> None:
         for r in rows:
             self.execute(sql, r)
 
-    def said(self, text):
+    def said(self, text: str) -> list[tuple[str, Params]]:
         return [(s, p) for s, p in self.sql if text in s]
 
-    def execute(self, sql, params=None):
+    def execute(self, sql: str, params: Params = None) -> Result:
         self.sql.append((sql, params))
         for text, rows in self.handlers:
             if text in sql:
                 return Result(rows(params) if callable(rows) else rows)
-        p = params or ()
+        p: Sequence[Any] = params or ()
         if "INSERT INTO unified.filter" in sql:
             acc, fid, addr, kind = p[:4]
             source = p[4] if len(p) > 4 else "adopted"
@@ -92,17 +106,21 @@ class Gmail:
     """core.gmail() stand-in for one or more accounts: Gmail filters (create / list / delete), message searches
     answered from .found ({substring of the decoded query: [ids]}), and every changing call kept in .calls."""
 
-    def __init__(self):
-        self.filters, self.calls, self.found, self.n, self.labels = {}, [], {}, 0, {"Quarantine": "Label_Q"}
-        self.meta = {}  # message id -> From header, for metadata reads
-        self.msg_labels = {}  # message id -> labelIds, for metadata reads (default none)
-        self.reads = []  # every GET path, in order
-        self.inbox = None  # ids in the inbox, for in:inbox / -in:inbox searches; None: everything found is in the inbox
+    def __init__(self) -> None:
+        self.filters: dict[str, list[dict[str, Any]]] = {}
+        self.calls: list[tuple[str, str, str, Any]] = []   # (account, path, method, body)
+        self.found: dict[str, list[str]] = {}
+        self.n = 0
+        self.labels = {"Quarantine": "Label_Q"}
+        self.meta: dict[str, str] = {}  # message id -> From header, for metadata reads
+        self.msg_labels: dict[str, list[str]] = {}  # message id -> labelIds, for metadata reads (default none)
+        self.reads: list[str] = []  # every GET path, in order
+        self.inbox: set[str] | list[str] | None = None  # ids in the inbox, for in:inbox / -in:inbox searches; None: everything found is in the inbox
 
-    def changes(self, part=""):
+    def changes(self, part: str = "") -> list[tuple[str, str, str, Any]]:
         return [c for c in self.calls if part in c[1]]
 
-    def __call__(self, acc, path, method="GET", body=None, retry=True):
+    def __call__(self, acc: str, path: str, method: str = "GET", body: Any = None, retry: bool = True) -> dict[str, Any]:
         import urllib.parse
         if method != "GET":
             self.calls.append((acc, path, method, body))
@@ -149,35 +167,36 @@ class Gmail:
 
 
 class Accounts:
-    def __init__(self, *emails):
-        self.accs = [{"id": f"acc{i + 1}", "email": e, "name": e, "master": i == 0} for i, e in enumerate(emails)]
+    def __init__(self, *emails: str) -> None:
+        self.accs: list[dict[str, Any]] = [{"id": f"acc{i + 1}", "email": e, "name": e, "master": i == 0} for i, e in enumerate(emails)]
 
-    def list(self):
+    def list(self) -> list[dict[str, Any]]:
         return [dict(a) for a in self.accs]
 
-    def master(self):
+    def master(self) -> dict[str, Any]:
         return dict(self.accs[0])
 
-    def row(self, account_id):
+    def row(self, account_id: str) -> dict[str, Any]:
         return next(a for a in self.accs if a["id"] == account_id)
 
-    def email(self, account_id):
-        return self.row(account_id)["email"]
+    def email(self, account_id: str) -> str:
+        return str(self.row(account_id)["email"])
 
 
 class Patched:
     """with Patched(module, name=value, ...): set module attributes, restore them on exit."""
 
-    def __init__(self, module, **names):
-        self.module, self.names, self.old = module, names, {}
+    def __init__(self, module: types.ModuleType | object, **names: Any) -> None:
+        self.module, self.names = module, names
+        self.old: dict[str, Any] = {}
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         for k, v in self.names.items():
             self.old[k] = getattr(self.module, k)
             setattr(self.module, k, v)
         return self
 
-    def __exit__(self, *a):
+    def __exit__(self, *a: object) -> Literal[False]:
         for k, v in self.old.items():
             setattr(self.module, k, v)
         return False

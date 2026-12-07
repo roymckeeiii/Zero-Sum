@@ -1,6 +1,6 @@
 """Static checks with the settings in pyproject.toml: ruff (pyflakes when ruff is not installed) and mypy on the app's
-modules; ESLint (eslint.config.mjs, core rules only) on app.js and the page tests. Each is skipped when its tool is not
-installed, like the node page tests; `pip install ruff mypy`, `npm install -g eslint`."""
+modules and tests/fakes.py; ESLint (eslint.config.mjs, core rules only) on app.js and the page tests. Each is skipped
+when its tool is not installed, like the node page tests; `pip install ruff mypy`, `npm install -g eslint`."""
 import glob, importlib.util, os, shutil, subprocess, sys, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
