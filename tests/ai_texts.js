@@ -2,7 +2,7 @@
 // cannot be ticked without AI, and a mailbox size Gmail did not give is "unknown", not "of 0 (0%)".
 "use strict";
 const { load } = require("./dom_sandbox");
-const { t: { loadPlans, loadProgress }, els, pending, settle, ok } = load(["loadPlans", "loadProgress"]);
+const { t: { loadPlans, loadProgress, aiTag }, els, pending, settle, ok } = load(["loadPlans", "loadProgress", "aiTag"]);
 const fail = (why) => { console.log(`AI-TEXTS FAIL ${why}`); process.exit(1); };
 const answer = (url, body) => { const i = pending.findIndex((x) => x.url === url); if (i < 0) fail(`no request ${url}`); pending.splice(i, 1)[0].resolve(ok(body)); };
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -45,6 +45,11 @@ const progress = (ai, total) => ({ collected: 120, mailboxTotal: total, withSubj
     if (status === "new" && !/data-pa="skip"[^>]*>Skip</.test(body)) fail(`new plan lost its Skip button: ${body}`);
     if (status === "partial" && !/1 plan\(s\) to review/.test(String(els["#ai-status"].textContent))) fail("partial plan not counted to review");
   }
+  // the AI sort preview: an email the server gave no verdict (another sender's) is shown as left alone, never as
+  // getting the plan's action
+  const tag = aiTag({ m1: true, m2: false }, "quarantine");
+  const tags = ["m1", "m2", "m3"].map((id) => tag({ id }).text).join(" | ");
+  if (tags !== "keep | Quarantine | another sender: left alone") fail(`AI preview tags: ${tags}`);
   console.log("AI-TEXTS OK");
   process.exit(0);
 })().catch((e) => { console.log("AI-TEXTS ERROR " + e.stack); process.exit(2); });

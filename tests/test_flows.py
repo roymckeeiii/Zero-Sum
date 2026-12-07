@@ -495,5 +495,60 @@ class SignInInboxRuleUndo(Flow):
         self.assertEqual(self.db.journal, {})
 
 
+class AiSortPlanApplyUndo(Flow):
+    def test_analyze_plan_apply_as_ai_sort_then_undo_what_it_moved(self):
+        self.assertTrue(self.ok("GET", "/api/config")["ai"])
+        # analyze: the biggest sender is planned in the background; the page polls the plans
+        started = self.ok("POST", "/api/ai/analyze", {"limit": 1})
+        self.assertEqual(started, {"started": True, "senders": 1})
+        plans = self.wait(lambda: (lambda p: p if not p["running"]["busy"] else None)(self.ok("GET", "/api/ai/plans")),
+                          "the analysis")
+        self.assertIsNone(plans["running"]["error"])
+        plan = plans["plans"][0]
+        self.assertEqual((plan["addr"], plan["status"], plan["mode"], plan["default"]), (SHOP, "new", "ai", "quarantine"))
+        self.assertEqual(plan["keep_rule"], Provider.RULE)
+        self.assertEqual(sorted(a["email"] for a in plan["accounts"]), [ME, TWO])
+        sent = self.ai.requests[0]["messages"]
+        self.assertNotIn("SALE", sent[0]["content"])                    # subjects travel as data, not instructions
+        self.assertIn("SALE ends tonight", sent[1]["content"])
+
+        # the preview of the rule on recent mail, then apply it as an AI sort
+        verdicts = self.ok("POST", "/api/ai/classify", {"addr": SHOP, "rule": plan["keep_rule"]})["verdicts"]
+        self.assertEqual(verdicts, {"a00001": False, "a00002": True, "a00003": False, "b00001": False})
+        self.assertNotIn("Fan mail", json.dumps(self.ai.requests))   # someone else's mail never went to the AI
+        before = {(a, i): self.g.where(a, i) for a in self.g.box for i in self.g.box[a]}
+        out = self.ok("POST", "/api/ai/apply", {"addr": SHOP, "mode": "ai", "rule": plan["keep_rule"],
+                                                 "default": plan["default"]})
+        self.assertTrue(out["results"][0]["ok"], out)
+        sort = self.wait(lambda: (lambda s: s.get(SHOP) if s.get(SHOP, {}).get("status") != "sorting" else None)(
+            self.ok("GET", "/api/ai/sorting")), "the AI sort")
+        # the pass goes over all 5 the search found (the decoy included: looked at, then left alone), keeps 1
+        self.assertEqual((sort["status"], sort["total"], sort["done"], sort["kept"]), ("active", 5, 5, 1), sort)
+        q1, q2 = (next(i for i, n in self.g.labels[a].items() if n == "Quarantine") for a in ("acc1", "acc2"))
+        self.assertEqual(self.g.where("acc1", "a00001"), {q1})              # sale: out of the inbox, held
+        self.assertEqual(self.g.where("acc2", "b00001"), {q2})
+        self.assertEqual(self.g.where("acc1", "a00003"), {q1})              # archived sale: held, still not in the inbox
+        self.assertEqual(self.g.where("acc1", "a00002"), {"INBOX"})         # the order: kept where it was
+        self.assertEqual(self.g.where("acc1", "a00005"), {"INBOX"})         # someone else's mail: never judged
+        self.assertEqual(self.db.plans[SHOP]["status"], "applied")
+        self.assertEqual(self.inbox_ids(), [("acc1", "a00004"), ("acc1", "a00005"), ("acc1", "a00002")])
+
+        # Undo every entry the sort wrote: the mail is back exactly where it was before the sort
+        undo = self.ok("GET", "/api/undo")["actions"]
+        self.assertEqual(sorted((u["email"], u["note"], u["count"]) for u in undo),
+                         [(ME, f"AI sort {SHOP} (already archived)", 1), (ME, f"AI sort {SHOP} (in the inbox)", 1),
+                          (TWO, f"AI sort {SHOP} (in the inbox)", 1)])
+        for u in undo:
+            self.assertEqual(self.ok("POST", "/api/undo", {"id": u["id"]})["restored"], 1)
+        self.assertEqual({(a, i): self.g.where(a, i) for a in self.g.box for i in self.g.box[a]}, before)
+        # and Stop AI sort, so the next collector run does not sort that mail again
+        self.ok("POST", "/api/ai/stop-sort", {"addr": SHOP})
+        self.assertEqual(self.ok("GET", "/api/ai/sorting"), {})
+
+        # every AI call was counted against today's cap: one plan, one preview, one sort batch
+        self.assertEqual(len(self.ai.requests), 3)
+        self.assertEqual([v for k, v in self.db.settings.items() if k.startswith("ai_calls:")], ["3"])
+
+
 if __name__ == "__main__":
     unittest.main()

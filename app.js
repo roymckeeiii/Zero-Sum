@@ -542,6 +542,11 @@ function subjectHas(words, subject) {
 
 /* ------------------------------------------------------------------ AI cleanup */
 const GACT = { keep: "Keep & star", archive: "Archive", quarantine: "Quarantine", delete: "Delete" };
+// AI sort preview: the rule's verdict on each email. One with no verdict was sent by someone else (Gmail's from:
+// search also finds mail whose display name names this sender): the sort leaves it alone, and so does the preview.
+const aiTag = (verdicts, dflt) => (it) => !Object.prototype.hasOwnProperty.call(verdicts, it.id)
+  ? { action: "keep", text: "another sender: left alone" }
+  : verdicts[it.id] ? { action: "keep", text: "keep" } : { action: dflt, text: GACT[dflt] };
 const gactSel = (v, attrs) => `<select ${attrs}>${Object.entries(GACT).map(([k, l]) => `<option value="${k}" ${k === v ? "selected" : ""}>${l}</option>`).join("")}</select>`;
 function classify(subject, plan) {  // first group whose words appear in the subject wins, else the default
   const gi = plan.groups.findIndex((g) => subjectHas(g.words, subject));
@@ -649,7 +654,7 @@ async function showPreview(i) {
         p._verdicts = S.tagCache[ck] = (await api("/api/ai/classify", { addr: p.addr, rule: p.keep_rule })).verdicts;
       }
       pv.innerHTML = `<div class="note">Tagged with the rule above. Changed the rule? <a href="#" data-retag="${i}">Tag again</a></div>` +
-        recentList(items, (it) => p._verdicts[it.id] ? { action: "keep", text: "keep" } : { action: p.default, text: GACT[p.default] });
+        recentList(items, aiTag(p._verdicts, p.default));
     } else pv.innerHTML = recentList(items, (it) => classify(it.subject, p));
   } catch (e) { pv.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }

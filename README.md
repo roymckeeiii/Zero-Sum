@@ -290,7 +290,9 @@ Zero Sum is an independent project, not affiliated with or endorsed by Inbox Zer
   error fails as well, with the database down) does not stop the run for the accounts after it. **Collect now**
   while a run is going says so instead of starting a second one.
 - AI plans: one request per sender with its subject lines (counted and de-duplicated, up to 80 distinct). AI sort: 40
-  emails (subject + preview) per request; verdicts are reduced to "keep these numbers". Word-group plans become ordered
+  emails (subject + preview) per request; verdicts are reduced to "keep these numbers". Only mail really from the
+  sender is sent to be judged, in the preview too: Gmail's `from:` search also finds mail whose display name names
+  the sender, and the preview shows that as "another sender: left alone". Word-group plans become ordered
   Gmail filters (`query` / `negatedQuery`), so the first matching group wins for future mail too; AI-sorted senders are
   re-checked every collector run. Plans and sort state live in Zero Sum's own schema (`ai_plan`, `ai_sort`).
 - Every AI call (AI suggest included) counts against a daily cap (`AI_MAX_CALLS_PER_DAY`); past it, background work

@@ -121,8 +121,8 @@ class SortEndpoints(unittest.TestCase):
         self.assertEqual(self.db.said("DELETE FROM unified.ai_sort")[-1][1], ("a@shop.com",))
 
     def test_the_preview_pairs_each_verdict_with_its_email(self):
-        items = [{"id": "m1", "subject": "Order shipped", "snippet": "x"},
-                 {"id": "m2", "subject": "SALE", "snippet": "y"}]
+        items = [{"id": "m1", "subject": "Order shipped", "snippet": "x", "fromAddr": "a@shop.com"},
+                 {"id": "m2", "subject": "SALE", "snippet": "y", "fromAddr": "A@Shop.com"}]
         asked = []
         with Patched(aisort, sender_recent=lambda q: asked.append(q) or {"items": items},
                      ai=types.SimpleNamespace(check_rule=lambda rule: rule,

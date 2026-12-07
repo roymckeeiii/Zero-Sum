@@ -10,7 +10,7 @@ from collector import SKIP, qs
 from core import ACC, db, gmail_list, label_id, log
 from gmailops import (ARCHIVED_PART, INBOX_PART, MAX_BULK, QUARANTINE, _ACTION, _batch, part_note, sender_recent,
                       senders_of)
-from guard import frm, is_protected, own_address, sender_matches
+from guard import frm, is_protected, own_address, sender_addr, sender_matches
 from inbox import meta
 
 
@@ -235,8 +235,12 @@ def stop_ai_sort(d):
 
 def classify_preview(d):
     """Tag the 20 most recent emails of a sender with the rule, for the plan preview. No rule, or no AI: refused before
-    any mail is read."""
+    any mail is read. Gmail's from: search also finds mail that only names the sender in its display name; the sort
+    itself never judges that mail (_ai_sort_ids looks up each real sender), so it is not sent to the AI here either:
+    it gets no verdict, and the page shows it as left alone."""
     ai.check_rule(d.get("rule"))
-    items = sender_recent({"addr": [str(d.get("addr") or "")], "n": ["20"]})["items"]
+    addr = sender_addr(d.get("addr"))
+    items = [it for it in sender_recent({"addr": [addr], "n": ["20"]})["items"]
+             if str(it.get("fromAddr") or "").strip().lower() == addr]
     verdicts = ai.classify(d.get("rule"), [(it["subject"], it["snippet"]) for it in items])
     return {"verdicts": {it["id"]: v for it, v in zip(items, verdicts)}}
