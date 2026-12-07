@@ -78,9 +78,8 @@ def suggest(d: dict[str, Any]) -> dict[str, Any]:
     if not subjects:
         raise ValueError("no mail found from this sender")
     ans = _ask((PROMPT, data(f"Sender: {addr}", "Subjects:", *(f"{n} x {s}" for s, n in subjects))), 300)
-    action = ans.get("action") if ans.get("action") in ACTIONS else "quarantine"
-    words = [re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U).strip()[:40] for w in (ans.get("keep_words") or [])][:6]
-    words = [w for w in words if w] if action not in ("keep", "protect") else []
+    action = ans.get("action") if isinstance(ans.get("action"), str) and ans.get("action") in ACTIONS else "quarantine"
+    words = _clean_words(_word_list(ans.get("keep_words"))) if action not in ("keep", "protect") else []
     reason = re.sub(r"\s+", " ", str(ans.get("reason") or ""))[:300]
     kept = [{"subject": s, "count": n, "kept": subject_has(words, s)} for s, n in subjects]
     return {"addr": addr, "action": action, "keep_words": words, "reason": reason, "model": MODEL,
@@ -135,8 +134,16 @@ def clean_rule(rule: object) -> str:
     return re.sub(r"\s+", " ", str(rule or "")).strip()[:400]
 
 
+def _word_list(ws: object) -> list[object]:
+    """Keep words as the model wrote them: a list, or one word as plain text (never read letter by letter); anything
+    else is no words."""
+    if isinstance(ws, str):
+        return [ws]
+    return list(ws) if isinstance(ws, list) else []
+
+
 def _clean_words(ws: Iterable[object] | None) -> list[str]:
-    out = [re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U).strip()[:40] for w in (ws or [])][:6]
+    out = [re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U)[:40].strip() for w in (ws or [])][:6]
     return [w for w in out if w]
 
 
@@ -175,7 +182,11 @@ def _post(payload: dict[str, Any], timeout: float) -> Any:
         wait = None
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.load(resp)
+                raw = resp.read()
+            try:   # a gateway's HTML page, or a body cut short: the provider's fault, never a bad request (400)
+                return json.loads(raw)
+            except ValueError:
+                raise RuntimeError(f"AI answered with something that is not JSON: {raw[:100]!r}") from None
         except urllib.error.HTTPError as e:
             detail = e.read()[:200].decode("utf-8", "replace")
             if e.code not in (408, 429) and e.code < 500:
@@ -199,6 +210,8 @@ def _ask(prompt: str | tuple[str, str], max_tokens: int = 500) -> Any:
     out = _post({"model": MODEL, "max_tokens": max_tokens, "temperature": 0, "messages": messages}, 90)
     try:
         text = out["choices"][0]["message"]["content"]
+        if text is not None and not isinstance(text, str):
+            raise TypeError("content is not text")
     except (KeyError, IndexError, TypeError):
         raise RuntimeError(f"AI answered without a result: {json.dumps(out)[:200]}") from None
     m = re.search(r"\{.*\}", text or "", re.S)
@@ -214,13 +227,14 @@ def make_plan(addr: str) -> dict[str, Any]:
         raise ValueError("no mail found from this sender")
     ans = _ask((PLAN_PROMPT, data(f"Sender: {addr}", "Subjects:", *(f"{n} x {s}" for s, n in subjects))))
     groups: list[dict[str, Any]] = []
-    for g in (ans.get("groups") or [])[:4]:
-        words = _clean_words(g.get("words"))
-        if words and g.get("action") in GROUP_ACTIONS:
+    raw = ans.get("groups")
+    for g in [g for g in raw if isinstance(g, dict)][:4] if isinstance(raw, list) else []:
+        words = _clean_words(_word_list(g.get("words")))
+        if words and isinstance(g.get("action"), str) and g["action"] in GROUP_ACTIONS:
             groups.append({"label": re.sub(r"\s+", " ", str(g.get("label") or ""))[:40], "words": words, "action": g["action"]})
-    default = ans.get("default") if ans.get("default") in GROUP_ACTIONS else "quarantine"
+    default = ans.get("default") if isinstance(ans.get("default"), str) and ans["default"] in GROUP_ACTIONS else "quarantine"
     mode = "ai" if ans.get("mode") == "ai" else "words"
-    rule = clean_rule(ans.get("keep_rule"))
+    rule = clean_rule(ans.get("keep_rule") if isinstance(ans.get("keep_rule"), str) else "")   # not str() of a list
     if mode == "ai" and not rule:
         mode = "words"
     return {"addr": addr, "mode": mode, "keep_rule": rule, "groups": groups, "default": default, "model": MODEL, "sampled": sampled,
@@ -348,7 +362,9 @@ def _verdicts(ans: object, n: int) -> list[bool]:
     def nums(xs: list[object]) -> set[int]:
         out: set[int] = set()
         for x in xs:
-            if isinstance(x, bool) or not (isinstance(x, int) or (isinstance(x, str) and x.strip().isdigit())):
+            # isdecimal, not isdigit: "²" is a digit int() cannot read; and no more digits than any n here has
+            if isinstance(x, bool) or not (isinstance(x, int) or (isinstance(x, str) and x.strip().isdecimal()
+                                                                  and len(x.strip()) <= 6)):
                 raise ValueError("the AI answer had something that is not an email number; nothing was changed")
             out.add(int(x))
         return out
