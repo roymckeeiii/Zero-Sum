@@ -28,10 +28,10 @@ ignore = [
 
 [tool.mypy]
 # Gradual: the app's modules are type-checked inside unannotated functions too (check_untyped_defs), without asking
-# for annotations everywhere. tests/ and tools/ are not checked.
+# for annotations everywhere. tests/ is not checked.
 python_version = "3.12"
 files = ["access.py", "actions.py", "ai.py", "aisort.py", "analytics.py", "app.py", "cleanup.py", "collector.py",
-         "core.py", "gmailops.py", "guard.py", "inbox.py", "izdb.py", "rulesync.py"]
+         "core.py", "gmailops.py", "guard.py", "inbox.py", "izdb.py", "rulesync.py", "tools/check_upstream.py"]
 check_untyped_defs = true
 warn_redundant_casts = true
 warn_unused_ignores = true
