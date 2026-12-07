@@ -13,8 +13,8 @@ from gmailops import (ARCHIVE_FILTER, AUTOMATION_KINDS, BUSY_NOTE, FOREIGN_NOTE,
                       bulk_query, foreign_filters, held_note, held_start, inbox_parts, lookup_budget, lookups_account,
                       lookups_end, lookups_start, part_note, quarantine_archived, quarantine_left, remove_app_filters,
                       senders_of, unchecked_note)
-from guard import (SENDER, SENDER_KEY, frm, guard_sender, is_protected, keep_query, own_address, own_set, parse_protect_keys,
-                   protected_set, sender_addr)
+from guard import (SENDER, SENDER_KEY, frm, guard_sender, is_protected, keep_query, list_field, own_address, own_set,
+                   parse_protect_keys, protected_set, sender_addr, text_field)
 from inbox import meta
 
 
@@ -360,9 +360,18 @@ def kept_query(addr, kq):
     return f"{frm(addr)} {kq} -is:starred -in:trash"
 
 
+def chosen_accounts(d):
+    """The account ids a request's "accounts" names (a list of ids), or None when it names none (every account).
+    Read before anything is changed, so a bad list is refused first."""
+    chosen = list_field(d.get("accounts"), "accounts")
+    if any(not isinstance(a, str) for a in chosen):
+        raise ValueError("bad accounts: expected account ids")
+    return set(chosen) or None
+
+
 def sender_action(d):
-    addr, act = (d.get("addr") or "").strip().lower(), d.get("action")
-    if act not in ACTIONS:
+    addr, act = text_field(d.get("addr"), "sender address").strip().lower(), d.get("action")
+    if not isinstance(act, str) or act not in ACTIONS:
         raise ValueError("bad sender action")
     if act in ("protect", "unprotect"):
         if len(addr) > 254 or not SENDER_KEY.fullmatch(addr):
@@ -423,6 +432,7 @@ def sender_action(d):
     if act in DESTRUCTIVE and own_address(addr):
         raise PermissionError(f"{addr} is one of your own accounts: its mail is never cleaned up")
     kq = keep_query(d.get("keep")) if act in DESTRUCTIVE else None
+    chosen = chosen_accounts(d)
     _ACTION.note = f"{act} {addr}"
     if act in ("keep", "reset"):
         stop_automation(addr)
@@ -432,8 +442,8 @@ def sender_action(d):
         unsub = {a: (u, p) for a, u, p in c.execute(
             "SELECT DISTINCT ON (account_id) account_id, unsub, unsub_post FROM unified.msg "
             "WHERE from_addr = %s AND unsub IS NOT NULL ORDER BY account_id, ts DESC", (addr,)).fetchall()}
-    if d.get("accounts"):
-        acc_ids = [a for a in acc_ids if a in set(d["accounts"])]
+    if chosen:
+        acc_ids = [a for a in acc_ids if a in chosen]
     results, manual = [], []
     lookups_start()
     for k, a in enumerate(acc_ids):
@@ -590,9 +600,9 @@ def quarantine_action(d):
     """delete / archive / release quarantined mail: chosen messages (items), one sender (sender), or all (all=true).
     Releasing a sender also removes its quarantine filter, so new mail reaches the inbox again."""
     act = d.get("action")
-    if act not in QACTIONS:
+    if not isinstance(act, str) or act not in QACTIONS:
         raise ValueError("bad quarantine action")
-    sender = (d.get("sender") or "").strip().lower()
+    sender = text_field(d.get("sender"), "sender").strip().lower()
     if sender:
         sender = sender_addr(sender)  # it goes into a Gmail search: an address, never a query
     if act == "delete" and sender:
@@ -726,7 +736,10 @@ def plan_input(d):
     """(addr, groups, default) from a plan request, validated: groups = [{"label", "kq", "action"}]."""
     addr = sender_addr(d.get("addr"))
     groups = []
-    raw_groups = [g for g in (d.get("groups") or []) if any(str(w).strip() for w in (g.get("words") or []))]
+    if any(not isinstance(g, dict) for g in list_field(d.get("groups"), "groups")):
+        raise ValueError("bad groups: each must be an object")
+    raw_groups = [g for g in list_field(d.get("groups"), "groups")
+                  if any(str(w).strip() for w in list_field(g.get("words"), "group words"))]
     if len(raw_groups) > 6:  # refused, not cut: a dropped "keep" group would hand its mail to the default action
         raise ValueError("at most 6 groups in a plan")
     for g in raw_groups:
@@ -771,18 +784,19 @@ def preview(d):
         destructive = any(action != "keep" for _, action, _ in steps)
     else:
         addr, act = sender_addr(d.get("addr")), d.get("action")
-        if act not in ACTIONS or act in ("protect", "unprotect"):
+        if not isinstance(act, str) or act not in ACTIONS or act in ("protect", "unprotect"):
             raise ValueError("bad sender action")
         destructive = act in DESTRUCTIVE
         kq = keep_query(d.get("keep")) if destructive else None
         steps = [(act, act, sender_query(act, addr, kq))] if sender_query(act, addr, kq) else []
         if kq:
             steps.append(("kept and starred", "keep", kept_query(addr, kq)))
+    chosen = chosen_accounts(d)
     if destructive:
         guard_sender(addr)
     acc_ids = sender_accounts(addr)
-    if d.get("accounts"):
-        acc_ids = [a for a in acc_ids if a in set(d["accounts"])]
+    if chosen:
+        acc_ids = [a for a in acc_ids if a in chosen]
 
     # a step that takes mail out of view changes only mail really from addr (_modify_existing): counted the same way
     exact = {query for _, action, query in steps if action not in ("keep", "star", "unstar")}
@@ -839,7 +853,7 @@ def apply_plan(d):
     if destructive - {"keep"} and own_address(addr):
         raise PermissionError(f"{addr} is one of your own accounts: its mail is never cleaned up")
     if d.get("mode") == "ai":  # AI sort: each email judged by the rule, now (background) and every collector run
-        rule = ai.clean_rule(d.get("rule"))
+        rule = ai.clean_rule(text_field(d.get("rule"), "rule"))
         if not rule:
             raise ValueError("write what to keep first")
         stale = []

@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import access, actions, ai, aisort, analytics, collector, core, gmailops, inbox, izdb, rulesync
 from core import init_schema, log, set_setting
+from guard import list_field
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ALLOWED = {e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",") if e.strip()}
@@ -99,7 +100,7 @@ POST = {
     "/api/ai/stop-sort": aisort.stop_ai_sort,
     "/api/ai/background": ai.set_background,
     # deletes happen only for the keys the user confirmed after seeing the preview (rulesync.sync)
-    "/api/rules/sync": lambda d: rulesync.sync(apply=True, confirm=[str(k) for k in d.get("confirm") or []]),
+    "/api/rules/sync": lambda d: rulesync.sync(apply=True, confirm=[str(k) for k in list_field(d.get("confirm"), "confirm")]),
     "/api/rules/restore": rulesync.restore,
     "/api/rules/include": rulesync.set_include,
     "/api/rules/auto": _auto,

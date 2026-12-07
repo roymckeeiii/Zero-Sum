@@ -128,17 +128,42 @@ def parse_protect_keys(text: object) -> tuple[list[str], list[str]]:
 GMAIL_OPERATORS = {"OR", "AND", "AROUND", "NOT"}
 
 
+def text_field(value: object, what: str) -> str:
+    """A request field that must be text: "" when it is missing (None), else the text. A list, object, number or
+    true/false is a bad request (ValueError, 400), never something str() turns into text."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"bad {what}")
+    return value
+
+
+def list_field(value: object, what: str) -> list[Any]:
+    """A request field that must be a list: [] when it is missing (None). Text is refused rather than read letter by
+    letter, and so is anything else that is not a list (ValueError, 400)."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"bad {what}: expected a list")
+    return list(value)
+
+
 def keep_query(words: Iterable[Any] | None) -> str | None:
-    """Gmail search for 'subject contains any of these words/phrases', or None. Input is cleaned, not trusted."""
+    """Gmail search for 'subject contains any of these words/phrases', or None. Input is cleaned, not trusted: a list
+    of words (text or whole numbers). A word that cleans to nothing (only symbols or emoji) is refused, not dropped."""
     out = []
-    words = [w for w in (words or []) if str(w).strip()]
-    if len(words) > 10:  # never drop one silently: a missing keep word means that mail gets the destructive action
+    raw = list_field(words, "keep words")
+    if any(isinstance(w, bool) or not isinstance(w, (str, int)) for w in raw):
+        raise ValueError("bad keep words: each must be text")
+    raw = [w for w in raw if str(w).strip()]
+    if len(raw) > 10:  # never drop one silently: a missing keep word means that mail gets the destructive action
         raise ValueError("at most 10 keep words per group")
-    for w in words:
-        w = re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U).strip().lstrip("-").strip()[:40]  # "-word" would negate
-        if w:
-            # a phrase, or a word Gmail reads as an operator (subject:(a OR OR) excludes nothing): quoted, so literal
-            out.append(f'"{w}"' if " " in w or w.upper() in GMAIL_OPERATORS else w)
+    for w in raw:
+        clean = re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U).strip().lstrip("-").strip()[:40]  # "-word" would negate
+        if not clean:   # dropped, the mail it was meant to keep would get the destructive action with the rest
+            raise ValueError(f"the keep word {str(w)[:40]!r} has no letters or digits")
+        # a phrase, or a word Gmail reads as an operator (subject:(a OR OR) excludes nothing): quoted, so literal
+        out.append(f'"{clean}"' if " " in clean or clean.upper() in GMAIL_OPERATORS else clean)
     return f"subject:({' OR '.join(out)})" if out else None
 
 

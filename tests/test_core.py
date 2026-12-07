@@ -89,7 +89,9 @@ class KeepWords(unittest.TestCase):
         self.assertEqual(cleanup.keep_query(["gift", "surprise"]), "subject:(gift OR surprise)")
         self.assertEqual(cleanup.keep_query(["order shipped"]), 'subject:("order shipped")')
         self.assertIsNone(cleanup.keep_query([]))
-        self.assertIsNone(cleanup.keep_query(["   ", "()"]))
+        self.assertIsNone(cleanup.keep_query(["   ", ""]))
+        with self.assertRaises(ValueError):   # a word of symbols only: refused, never dropped (tests/test_fuzz_requests.py)
+            cleanup.keep_query(["   ", "()"])
         self.assertNotIn(")", cleanup.keep_query(["a) OR from:(x"])[len("subject:("):-1])  # no query injection
 
 

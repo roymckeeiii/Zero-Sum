@@ -268,7 +268,10 @@ def analyze(d: dict[str, Any]) -> dict[str, Any]:
     if d.get("addr"):  # re-analyze one sender
         addrs = [sender_addr(d["addr"])]
     else:
-        n = max(1, min(int(d.get("limit") or 25), 100))
+        try:   # infinity (OverflowError) or a list (TypeError) is a bad request, as "abc" or NaN (ValueError) is
+            n = max(1, min(int(d.get("limit") or 25), 100))
+        except (TypeError, OverflowError):
+            raise ValueError("bad limit") from None
         prot = protected_set()
         with db() as c:
             rows = c.execute(
