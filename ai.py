@@ -113,7 +113,7 @@ Answer with JSON only:
 {"mode": "words", "groups": [{"label": "Orders", "words": ["order", "receipt"], "action": "keep"}], "default": "quarantine",
  "keep_rule": "", "reason": "one short sentence for the user"}"""
 GROUP_ACTIONS = ("keep", "archive", "quarantine", "delete")
-_running = {"busy": False, "done": 0, "total": 0, "error": None}
+_running: dict = {"busy": False, "done": 0, "total": 0, "error": None}
 _running_lock = threading.Lock()
 
 

@@ -28,6 +28,7 @@ def frm(addr):
 class Protected(frozenset):
     """The protected keys, with the addresses among them also as mailboxes (.boxes), worked out once when the set is
     read: is_protected runs once per message of a bulk change. Immutable, so the two can never disagree."""
+    boxes: frozenset
 
     def __new__(cls, keys=()):
         self = super().__new__(cls, keys)

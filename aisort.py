@@ -28,7 +28,8 @@ def _labels_for(action, lid):
             "delete": (["TRASH"], [])}[action]
 
 
-_SORT_RUNS, _SORT_LOCK = {}, threading.Lock()   # addr -> the background pass that owns it (this process)
+_SORT_LOCK = threading.Lock()
+_SORT_RUNS: dict = {}   # addr -> the background pass that owns it (this process)
 
 
 def start_ai_sort(addr, rule, action):
@@ -91,7 +92,7 @@ def _ai_sort_ids(addr, rule, action, pairs, token=None, archived=None):
             except Exception:  # noqa: BLE001 - deleted meanwhile
                 pass
         verdicts = ai.classify(rule, [(m["subject"], m["snippet"]) for _, m in metas])
-        by_acc = {}
+        by_acc: dict = {}
         for (a, m), keep in zip(metas, verdicts):
             if keep:
                 kept += 1

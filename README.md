@@ -486,8 +486,9 @@ python3 -m unittest discover -s tests
 node --check app.js
 ```
 
-`pyproject.toml` holds the static-check settings (ruff). `tests/test_static.py` runs them as part of the suite when
-the tool is installed (`pip install ruff`), and pyflakes when only that is.
+`pyproject.toml` holds the static-check settings: ruff, and mypy (gradual: the app's modules are checked inside
+unannotated functions too). `tests/test_static.py` runs them as part of the suite when the tools are installed
+(`pip install ruff mypy`), and pyflakes when only that is.
 
 The tests use fakes for Gmail, the database and the AI provider: no network or database is needed. The page tests
 (`tests/*.js`) run under Node from the Python suite and are skipped when `node` is not installed.

@@ -117,7 +117,8 @@ def _filter(acc_id, addr, action, kind, keep=None, query=None, negated=None, sou
 
 # (account, sender) -> [lock, how many threads hold or wait for it]; an entry goes once nobody needs it, so the dict
 # only ever holds the senders being worked on right now
-_filter_locks, _filter_locks_guard = {}, threading.Lock()
+_filter_locks: dict = {}
+_filter_locks_guard = threading.Lock()
 
 
 # How long an action waits for another action on the same sender (one holding its lock can take a minute and more on

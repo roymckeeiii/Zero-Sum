@@ -25,3 +25,16 @@ ignore = [
     "RUF005", "RUF012", "RUF015", "RUF100",  # style; noqa comments name rules from wider sets as documentation
     "C401", "C408", "C420", "PIE807", "PIE810",  # style
 ]
+
+[tool.mypy]
+# Gradual: the app's modules are type-checked inside unannotated functions too (check_untyped_defs), without asking
+# for annotations everywhere. tests/ and tools/ are not checked.
+python_version = "3.12"
+files = ["access.py", "actions.py", "ai.py", "aisort.py", "analytics.py", "app.py", "cleanup.py", "collector.py",
+         "core.py", "gmailops.py", "guard.py", "inbox.py", "izdb.py", "rulesync.py"]
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+strict_equality = true
+cache_dir = "/dev/null"
+ignore_missing_imports = true

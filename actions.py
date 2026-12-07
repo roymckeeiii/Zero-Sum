@@ -33,7 +33,7 @@ def senders(q):
             "GROUP BY from_addr ORDER BY count(*) DESC LIMIT 400",
             (days, list(accs), search, f"%{search}%", f"%{search}%")).fetchall()
         addrs = [r[0] for r in rows]
-        status = {}
+        status: dict = {}
         for acc, em, st in c.execute('SELECT "emailAccountId", lower(email), status::text FROM "Newsletter" '
                                      'WHERE lower(email) = ANY(%s) AND status IS NOT NULL AND "emailAccountId" = ANY(%s)',
                                      (addrs, list(accs))).fetchall():
@@ -69,7 +69,7 @@ def sender_accounts(addr):
         ids += [r[0] for r in c.execute("SELECT DISTINCT account_id FROM unified.filter WHERE addr = %s",
                                         (addr,)).fetchall()]
     order = {a: k for k, a in enumerate(live)}   # the accounts' own order, whichever table named them first
-    return sorted((a for a in dict.fromkeys(ids) if a in order), key=order.get)
+    return sorted((a for a in dict.fromkeys(ids) if a in order), key=order.__getitem__)
 
 
 def _newsletter(c, acc_id, addr, status):
@@ -81,7 +81,8 @@ def _newsletter(c, acc_id, addr, status):
 # DEFAULT - Roy may change: tries before a pending protection is given up on (shown as "gave up" on the Cleanup tab;
 # protecting the sender again starts over). Retries back off: 15 min, then 30, 60, ... up to 16 h apart.
 PROTECT_TRIES = int(os.environ.get("PROTECT_TRIES", "8"))
-_BULK, _BULK_LOCK = {}, threading.Lock()   # (key, account id) -> how many running protects in this process own it
+_BULK_LOCK = threading.Lock()
+_BULK: dict = {}   # (key, account id) -> how many running protects in this process own it
 
 
 def _pending(key, acc_id, error=None, fresh=False, only_if_there=False):
@@ -186,7 +187,7 @@ def retry_protect():
     if not rows:
         return
     prot, accs = protected_set(), {a["id"]: a for a in ACC.list()}
-    by_acc = {}
+    by_acc: dict = {}
     for key, acc_id, attempts, age in rows:
         if key not in prot or acc_id not in accs:
             _pending(key, acc_id)
@@ -254,11 +255,12 @@ class _Pinned(http.client.HTTPSConnection):
     cannot be re-resolved to somewhere else between the check and the connection."""
 
     def __init__(self, host, ip, timeout):
-        super().__init__(host, 443, timeout=timeout, context=ssl.create_default_context())
+        self._ctx = ssl.create_default_context()
+        super().__init__(host, 443, timeout=timeout, context=self._ctx)
         self._ip = ip
 
     def connect(self):
-        self.sock = self._context.wrap_socket(socket.create_connection((self._ip, 443), self.timeout),
+        self.sock = self._ctx.wrap_socket(socket.create_connection((self._ip, 443), self.timeout),
                                               server_hostname=self.host)
 
 
@@ -296,7 +298,7 @@ def unsub_target(url):
         raise ValueError("unsubscribe link is not a plain https address")
     host = u.hostname.lower().rstrip(".")
     try:
-        ips = {ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+        ips = {ipaddress.ip_address(str(i[4][0]).split("%")[0]) for i in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
     except (OSError, ValueError):
         raise ValueError("unsubscribe host does not resolve") from None
     for ip in ips:
@@ -553,7 +555,7 @@ def quarantine_list(q=None):
             return None
     pairs = [p for lst in POOL.map(ids, ACC.list()) for p in lst]
     items = sorted((i for i in POOL.map(safe, pairs) if i), key=lambda i: -i["ts"])
-    groups = {}
+    groups: dict = {}
     for it in items:
         g = groups.setdefault(it["fromAddr"].lower(), {"addr": it["fromAddr"].lower(), "name": it["from"], "items": [],
                                                         "accounts": {}})
@@ -595,7 +597,7 @@ def quarantine_action(d):
         sender = sender_addr(sender)  # it goes into a Gmail search: an address, never a query
     if act == "delete" and sender:
         guard_sender(sender)
-    chosen = {}
+    chosen: dict = {}
     items = d.get("items") or []
     for it in items if isinstance(items, list) else []:   # anything not {account: str, id: hex} is left out
         if isinstance(it, dict) and isinstance(it.get("account"), str) and isinstance(it.get("id"), str) \
@@ -647,7 +649,7 @@ def quarantine_action(d):
                 prot, own = protected_set(), own_set()
                 ok = [i for i in ids if who.get(i) and not own_address(who[i], own) and not is_protected(who[i], prot)]
                 left, ids, senders = len(ids) - len(ok), ok, {who[i] for i in ok}
-            acted = []
+            acted: list = []
             stay = quarantine_archived(a["id"], ids) if act == "release" else set()
             if stay:   # Release returns to the inbox only what was in it: mail quarantined from the archive stays archived
                 back = [i for i in ids if i not in stay]
@@ -738,7 +740,8 @@ def plan_input(d):
 def plan_steps(groups, default):
     """A word plan as ordered steps [(label, action, filter criteria, search)]: a group only takes mail no earlier
     group matched, and the default takes what no group matched (nothing, when the default is keep)."""
-    steps, earlier = [], []
+    steps: list = []
+    earlier: list = []
     for g in groups:
         crit = {"query": g["kq"], **({"negatedQuery": " OR ".join(earlier)} if earlier else {})}
         steps.append((g["label"] or g["action"], g["action"], crit, g["kq"] + "".join(f" -{k}" for k in earlier)))

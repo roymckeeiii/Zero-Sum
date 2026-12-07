@@ -1,5 +1,5 @@
-"""Static checks: ruff with the rules in pyproject.toml (pyflakes when ruff is not installed). Skipped when neither is
-installed, like the node page tests; install with `pip install ruff`."""
+"""Static checks with the settings in pyproject.toml: ruff (pyflakes when ruff is not installed) and mypy on the app's
+modules. Each is skipped when its tool is not installed, like the node page tests; `pip install ruff mypy`."""
 import glob, importlib.util, os, shutil, subprocess, sys, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,6 +20,11 @@ class Lint(unittest.TestCase):
         files = sorted(glob.glob(os.path.join(ROOT, "*.py")) + glob.glob(os.path.join(ROOT, "tests", "*.py"))
                        + glob.glob(os.path.join(ROOT, "tools", "*.py")))
         r = run([sys.executable, "-m", "pyflakes", *files])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    @unittest.skipUnless(shutil.which("mypy"), "mypy not installed")
+    def test_mypy_finds_nothing(self):
+        r = run(["mypy"], timeout=600)   # the files and options are in pyproject.toml
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 

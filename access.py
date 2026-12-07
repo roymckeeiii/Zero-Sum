@@ -15,7 +15,8 @@ AUD = os.environ.get("CF_ACCESS_AUD", "").strip()
 ENABLED = bool(TEAM and AUD)
 CERT_TTL, LEEWAY = 3600, 60
 REFETCH_MIN, RETRY_AFTER = 60, 60   # seconds between refetches for an unknown kid; before retrying a failed fetch
-_keys, _fetched, _retry_at, _lock = {}, 0.0, 0.0, threading.Lock()
+_keys: dict = {}
+_fetched, _retry_at, _lock = 0.0, 0.0, threading.Lock()
 
 
 def _b64(s):

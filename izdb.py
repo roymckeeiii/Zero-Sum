@@ -54,11 +54,11 @@ def problems(c, owner_scope=False):
     if owner_scope:
         for t, cols in OWNER_SCOPE.items():
             tables.setdefault(t, []).extend(cols)
-    have = {}
+    have: dict = {}
     for table, column in c.execute("SELECT table_name, column_name FROM information_schema.columns "
                                    "WHERE table_schema = 'public' AND table_name = ANY(%s)", (sorted(tables),)).fetchall():
         have.setdefault(table, set()).add(column)
-    enums = {}
+    enums: dict = {}
     for name, label in c.execute("SELECT t.typname, e.enumlabel FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid "
                                  "JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' "
                                  "AND t.typname = ANY(%s)", (sorted(ENUMS),)).fetchall():

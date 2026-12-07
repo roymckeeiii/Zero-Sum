@@ -107,7 +107,7 @@ POST = {
 }
 
 
-_deep = {"at": 0.0, "result": None, "lock": threading.Lock()}
+_deep: dict = {"at": 0.0, "result": None, "lock": threading.Lock()}
 
 
 def deep_health():

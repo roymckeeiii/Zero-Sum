@@ -58,12 +58,12 @@ def overview(q):
             return a, None, None
     now = {a: (t, u) for a, t, u in POOL.map(inbox_now, list(accs))}
 
-    by_rule = {}
+    by_rule: dict = {}
     for name, acc, n in rules:
         by_rule.setdefault(name, {"name": name, "total": 0, "accounts": {}})
         by_rule[name]["total"] += n
         by_rule[name]["accounts"][accs.get(acc, "?")] = n
-    clean = {}
+    clean: dict = {}
     for st, acc, n in cleanup:
         clean.setdefault(st, {"total": 0, "accounts": {}})
         clean[st]["total"] += n

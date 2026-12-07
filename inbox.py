@@ -19,7 +19,7 @@ import base64, binascii, email.utils, json, re, time, urllib.parse
 from core import ACC, POOL, db, gmail, header, labels
 from guard import is_protected, protected_set
 
-_meta = {}  # (account id, message id) -> (time, item)
+_meta: dict = {}  # (account id, message id) -> (time, item)
 
 
 SCOPES = ("inbox", "all", "sent", "spamtrash", "label")
@@ -109,10 +109,10 @@ def meta(account, mid):
 
 
 def rules_for(items):
-    by_acc = {}
+    by_acc: dict = {}
     for it in items:
         by_acc.setdefault(it["account"], []).append(it["id"])
-    out = {}
+    out: dict = {}
     if not by_acc:
         return out
     with db() as c:
@@ -184,7 +184,7 @@ def messages(q):
         new_token = d.get("nextPageToken") or ""
         return [(a, m) for m in held] + [(a, m["id"]) for m in d.get("messages", [])], new_token, bool(new_token)
 
-    meta_errors = {}
+    meta_errors: dict = {}
 
     def safe_meta(p):
         try:
@@ -202,7 +202,7 @@ def messages(q):
     # One order across accounts and pages: an account with more mail in Gmail may still hold messages newer than
     # another account's oldest candidate, so nothing older than the newest such boundary is shown yet; the rest is
     # held back in the page token and shown, in order, on "load more".
-    by_acc = {}
+    by_acc: dict = {}
     for it in items:
         by_acc.setdefault(it["account"], []).append(it)
     cutoff = max((by_acc[a["id"]][-1]["ts"] for (_, _, more), a in zip(fetched, accs)

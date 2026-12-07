@@ -177,7 +177,7 @@ def accounts_query(owners=None):
     owners = OWNERS if owners is None else owners
     sql = ('SELECT ea.id, ea.email, ea.name, a.access_token, a.refresh_token, a.expires_at '
            'FROM "EmailAccount" ea JOIN "Account" a ON a.id = ea."accountId" WHERE a.provider = \'google\'')
-    params = ()
+    params: tuple = ()
     if owners:
         sql += (' AND (ea."userId" = ANY(%s) OR ea."userId" IN '
                 '(SELECT u.id FROM "User" u WHERE lower(u.email) = ANY(%s)))')
@@ -317,7 +317,8 @@ class Bucket:
             time.sleep(min(wait + random.uniform(0.1, 0.5), left))   # spread out: waiters do not all wake together
 
 
-_buckets, _bucket_lock = {}, threading.Lock()
+_buckets: dict = {}
+_bucket_lock = threading.Lock()
 
 
 def gmail_spare(account_id, timeout=300, cost=0):
@@ -343,6 +344,11 @@ def _idempotent(method, path):
     """Can this request be sent twice with the same result as once?"""
     return method in ("GET", "PUT", "DELETE") or path.split("?")[0].rsplit("/", 1)[-1] in (
         "batchModify", "modify", "trash", "untrash")
+
+
+class GmailError(RuntimeError):
+    """Gmail refused a request. `retried`: the answer came to a repeat of a try that may already have been applied."""
+    retried = False
 
 
 def gmail(account_id, path, method="GET", body=None, retry=True):
@@ -378,7 +384,7 @@ def gmail(account_id, path, method="GET", body=None, retry=True):
                 time.sleep(min(60, 4 * 2 ** attempt) if limited else 2 ** attempt)
                 attempt += 1
                 continue
-            err = RuntimeError(f"Gmail {method} {path.split('?')[0]}: {e.code} {detail}")
+            err = GmailError(f"Gmail {method} {path.split('?')[0]}: {e.code} {detail}")
             err.retried = maybe_applied   # this answer came to a repeat of a try that may have been applied
             raise err from None
         except (urllib.error.URLError, TimeoutError, ConnectionError):
@@ -404,7 +410,8 @@ def record_id(value):
 
 def gmail_list(account_id, path, key_, limit):
     """Page through a Gmail list endpoint (messages, threads) up to `limit` items."""
-    out, token = [], None
+    out: list = []
+    token = None
     sep = "&" if "?" in path else "?"
     while len(out) < limit:
         p = f"{path}{sep}maxResults={min(500, limit - len(out))}" + (f"&pageToken={urllib.parse.quote(token, safe='')}" if token else "")
@@ -416,7 +423,7 @@ def gmail_list(account_id, path, key_, limit):
     return out
 
 
-_labels = {}
+_labels: dict = {}
 
 
 def labels(account_id, fresh=False):

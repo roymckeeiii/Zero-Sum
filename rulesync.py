@@ -262,14 +262,14 @@ def _write_rule(c, target_id, account_id, rule, actions, insert, lids, action_ac
     if action_account is None:
         action_account = has_column(c, "Action", "emailAccountId")
     extra = ['"emailAccountId"'] if action_account else []
-    cols = ", ".join(['"ruleId"', *extra, '"labelId"', *(q(f) for f in ACTION_FIELDS)])
+    acols = ", ".join(['"ruleId"', *extra, '"labelId"', *(q(f) for f in ACTION_FIELDS)])
     acasts = ", ".join(f'%s::"{ENUM[f]}"' if f in ENUM else "%s" for f in ACTION_FIELDS)
     for a in actions:
         if "labelId" in a:   # restoring a backup: the account's own label id, as it was
             lid = a["labelId"]
         else:
             lid = lids[a["label"]] if a["type"] == "LABEL" and a.get("label") else None
-        c.execute(f'INSERT INTO "Action" (id, "updatedAt", {cols}) VALUES (%s, {NOW}, %s, {"%s, " * len(extra)}%s, '
+        c.execute(f'INSERT INTO "Action" (id, "updatedAt", {acols}) VALUES (%s, {NOW}, %s, {"%s, " * len(extra)}%s, '
                   f"{acasts})", [new_id(), target_id, *([account_id] if extra else []), lid,
                                  *[a[f] for f in ACTION_FIELDS]])
 
@@ -415,7 +415,7 @@ def _sync_account(master, acc, mrules, incl, apply, allow=None):
                    if (mid, acc["id"]) in allow.get("outbound", {}) else
                    "not copied until sending is allowed for this account")
             copy = trules.get(cur[0]) if cur else None
-            if copy and any(sends(a) for a in copy["actions"]) and dest_key(copy["actions"]) != ok_key:
+            if cur and copy and any(sends(a) for a in copy["actions"]) and dest_key(copy["actions"]) != ok_key:
                 # the copy there sends somewhere nobody OK'd (now): take those actions out, keep the rest as it is
                 keep = [a for a in copy["actions"] if not sends(a)]
                 ops.append({"op": "stop-sending", "account": acc["email"], "rule": r["name"],
@@ -444,7 +444,7 @@ def _sync_account(master, acc, mrules, incl, apply, allow=None):
             ops.append({"op": "error", "account": acc["email"], "rule": r["name"],
                         "detail": f"another rule in this account already has this {same}; rename one of them"})
             continue
-        adopted = op == "adopt" or (op == "update" and cur[2])
+        adopted = op == "adopt" or (op == "update" and cur is not None and cur[2])
         ops.append({"op": op, "account": acc["email"], "rule": r["name"],
                     "detail": ", ".join(a["type"] + (f" {a['label']}" if a.get("label") else "") for a in actions)
                     + (f" ({'; '.join(dest)})" if dest else "")})
@@ -518,7 +518,7 @@ def _sync_account(master, acc, mrules, incl, apply, allow=None):
             if op == "delete":   # kept in the backups, so it can be put back from the Rules tab
                 _backup_rule(c, target, acc["id"], f"deleted: {why}"[:200])
                 c.execute('DELETE FROM "Rule" WHERE id = %s AND "emailAccountId" = %s', (target, acc["id"]))
-            elif op == "restore":
+            elif op == "restore" and b:   # always has its backup (b) when planned
                 _restore(c, acc["id"], target, b[1], b[2], True, f"replaced by its pre-sync version (backup {b[0]})",
                          action_account)
             elif op == "detach" and b:   # its earlier version clashes and is to be restored by hand: keep that backup
