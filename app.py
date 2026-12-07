@@ -413,12 +413,13 @@ def init_db():
             c.execute(f.read())
             c.execute(sql.SQL("ALTER ROLE iz_unified WITH LOGIN PASSWORD {}").format(sql.Literal(pw)))
     except psycopg.Error as e:
-        e.zs_conn = "admin"   # which connection failed, for setup_hint
+        # which connection failed, for setup_hint (an attribute added to psycopg's own exception class)
+        e.zs_conn = "admin"  # type: ignore[attr-defined, unused-ignore]
         raise
     try:
         init_schema()
     except psycopg.Error as e:
-        e.zs_conn = "app"
+        e.zs_conn = "app"  # type: ignore[attr-defined, unused-ignore]
         raise
     print("init-db: role iz_unified and schema unified are ready", flush=True)
 

@@ -38,3 +38,11 @@ warn_unused_ignores = true
 strict_equality = true
 cache_dir = "/dev/null"
 ignore_missing_imports = true
+
+# Stricter for the sign-in check and the Inbox Zero schema contract: every function annotated, no bare generics.
+[[tool.mypy.overrides]]
+module = ["access", "izdb"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_any_generics = true
+warn_return_any = true

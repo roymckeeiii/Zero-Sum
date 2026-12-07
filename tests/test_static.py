@@ -25,7 +25,8 @@ class Lint(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("mypy"), "mypy not installed")
     def test_mypy_finds_nothing(self):
-        r = run(["mypy"], timeout=600)   # the files and options are in pyproject.toml
+        # the files and options are in pyproject.toml; this interpreter's packages (psycopg, cryptography) are used
+        r = run(["mypy", "--python-executable", sys.executable], timeout=600)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
