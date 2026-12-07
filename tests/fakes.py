@@ -120,8 +120,10 @@ class Gmail:
     def changes(self, part: str = "") -> list[tuple[str, str, str, Any]]:
         return [c for c in self.calls if part in c[1]]
 
-    def __call__(self, acc: str, path: str, method: str = "GET", body: Any = None, retry: bool = True) -> dict[str, Any]:
+    def __call__(self, account_id: str, path: str, method: str = "GET", body: Any = None,
+                 retry: bool = True) -> dict[str, Any]:
         import urllib.parse
+        acc = account_id   # named as core.gmail names it (tests/test_fakes.py holds the two to one signature)
         if method != "GET":
             self.calls.append((acc, path, method, body))
         else:
@@ -177,7 +179,10 @@ class Accounts:
         return dict(self.accs[0])
 
     def row(self, account_id: str) -> dict[str, Any]:
-        return next(a for a in self.accs if a["id"] == account_id)
+        for a in self.accs:
+            if a["id"] == account_id:
+                return a
+        raise KeyError("unknown account")   # as core.Accounts.row: app.py answers it with 400
 
     def email(self, account_id: str) -> str:
         return str(self.row(account_id)["email"])
