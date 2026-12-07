@@ -615,7 +615,7 @@ class AccessToken(unittest.TestCase):
                self.token(self.good(email="")), self.token({k: v for k, v in self.good().items() if k != "exp"}),
                self.token(self.good(), alg="none"), self.token(self.good(), kid="unknown"),
                "", None, "not.a.token", "a.b"]
-        head, body, sig = self.token(self.good()).split(".")
+        head, _body, sig = self.token(self.good()).split(".")
         forged = base64.urlsafe_b64encode(json.dumps(self.good(email="attacker@x.com")).encode()).rstrip(b"=").decode()
         bad.append(f"{head}.{forged}.{sig}")                       # payload swapped under a real signature
         for tok in bad:

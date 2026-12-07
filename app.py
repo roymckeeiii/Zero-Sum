@@ -401,7 +401,7 @@ def init_db():
     try:
         parts = psycopg.conninfo.conninfo_to_dict(os.environ["DATABASE_URL"])
     except psycopg.ProgrammingError as e:
-        raise SystemExit(f"DATABASE_URL is not a valid connection string ({e})")
+        raise SystemExit(f"DATABASE_URL is not a valid connection string ({e})") from None
     pw, user = parts.get("password"), parts.get("user")
     if not pw:
         raise SystemExit("DATABASE_URL must contain the iz_unified password (postgresql://iz_unified:<password>@...)")

@@ -113,7 +113,7 @@ class LogAndSettings(unittest.TestCase):
         db, out = Db(), io.StringIO()
         with Patched(core, db=db), contextlib.redirect_stdout(out):
             core.log("collect-error", "y" * 3000, "me@x.com")
-        (sql, params), = db.said("INSERT INTO unified.log")
+        (_sql, params), = db.said("INSERT INTO unified.log")
         self.assertEqual(params[:2], ("collect-error", "me@x.com"))
         self.assertEqual(len(params[2]), 2000)
         self.assertTrue(db.said("DELETE FROM unified.log"))

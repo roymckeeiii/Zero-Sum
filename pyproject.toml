@@ -1,0 +1,27 @@
+# Static checks only: Zero Sum is not packaged. tests/test_static.py runs these when the tools are installed
+# (pip install ruff mypy); the container image does not need them.
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["__pycache__"]
+
+[tool.ruff.lint]
+# Rules that catch mistakes, not style: pyflakes, pycodestyle errors and warnings, bugbear, pylint errors and
+# warnings, and a few others that point at dead or wrong code.
+select = ["F", "E", "W", "B", "PLE", "PLW", "RUF", "C4", "PIE", "SIM201", "SIM202", "SIM222", "SIM223",
+          "S102", "S301", "S307", "S324", "S506", "S602", "S604", "S605"]
+ignore = [
+    "E501",     # long lines are wrapped by hand at 120; strings and SQL run past it on purpose
+    "E401",     # several imports on one line
+    "E731",     # small lambdas named as local helpers
+    "E741",     # `l` as a short loop name
+    "B905",     # zip(strict=...): the zipped lists are built from each other
+    "PLW0603",  # module-level caches updated with `global`
+    "PLW2901",  # a loop variable normalised in place
+    "PLW1510",  # subprocess.run in tests checks returncode itself
+    "PLW0108",  # lambda wrappers kept for readability
+    "RUF001",   # tests use look-alike characters on purpose
+    "RUF005", "RUF012", "RUF015", "RUF100",  # style; noqa comments name rules from wider sets as documentation
+    "C401", "C408", "C420", "PIE807", "PIE810",  # style
+]

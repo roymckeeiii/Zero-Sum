@@ -203,6 +203,7 @@ class CheckOnAFreshConnection(unittest.TestCase):
             with Patched(core, db=fake, OWNERS=owners), \
                     Patched(izdb, problems=lambda c, owner_scope=False: seen.append((c, owner_scope)) or ["p"]):
                 self.assertEqual(izdb.check(), ["p"])
+            self.assertEqual(seen[-1][1], want)
         self.assertEqual(seen, [(fake, False), (fake, True)])
 
     def test_a_database_that_cannot_be_reached_raises(self):

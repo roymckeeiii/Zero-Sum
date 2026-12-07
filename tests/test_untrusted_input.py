@@ -125,11 +125,11 @@ class SenderAddresses(unittest.TestCase):
         with Patched(cleanup, db=db, gmail=g, ACC=Accounts("me@x.com"), log=lambda *a, **k: None,
                      gmail_list=lambda *a: self.fail("Gmail was searched")), Patched(ai, KEY="k", db=db):
             for bad in self.BAD:
-                for call in (lambda: cleanup.sender_action({"addr": bad, "action": "delete"}),
-                             lambda: cleanup.sender_action({"addr": bad, "action": "star"}),
-                             lambda: cleanup.apply_plan({"addr": bad, "default": "delete"}),
-                             lambda: cleanup.sender_recent({"addr": [bad or ""]}),
-                             lambda: ai.suggest({"addr": bad})):
+                for call in (lambda bad=bad: cleanup.sender_action({"addr": bad, "action": "delete"}),
+                             lambda bad=bad: cleanup.sender_action({"addr": bad, "action": "star"}),
+                             lambda bad=bad: cleanup.apply_plan({"addr": bad, "default": "delete"}),
+                             lambda bad=bad: cleanup.sender_recent({"addr": [bad or ""]}),
+                             lambda bad=bad: ai.suggest({"addr": bad})):
                     with self.assertRaises(ValueError, msg=bad):
                         call()
                 if bad:

@@ -34,7 +34,7 @@ class CollectAll(unittest.TestCase):
         self.collect({"acc1": RuntimeError("Gmail GET /messages: 500 busy"), "acc2": 3})
         self.assertEqual(self.done, ["acc1", "acc2", "acc3"])
         self.assertEqual(self.logged, [("collect-error", "me@x.com")])
-        (sql, params), = self.db.said("INSERT INTO unified.collect_state (account_id, error)")
+        (_sql, params), = self.db.said("INSERT INTO unified.collect_state (account_id, error)")
         self.assertEqual(params[0], "acc1")
         self.assertIn("500 busy", params[1])
 

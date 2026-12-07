@@ -363,8 +363,12 @@ class ProtectFailures(World):
         self.db.execute = lambda sql, params=None: (upsert(sql, params) if "INSERT INTO unified.protect_pending (key, "
                                                     "account_id, error) VALUES" in sql else None) or real_execute(sql, params)
         self.db.on("UPDATE unified.protect_pending SET error", update)
-        self.db.on("DELETE FROM unified.protect_pending WHERE key = %s AND account_id",
-                   lambda p: (self.pending.pop((p[0], p[1]), None), self.tries.pop((p[0], p[1]), None)) and [])
+
+        def delete(p):
+            self.pending.pop((p[0], p[1]), None)
+            self.tries.pop((p[0], p[1]), None)
+            return []
+        self.db.on("DELETE FROM unified.protect_pending WHERE key = %s AND account_id", delete)
         self.db.on("SELECT key, account_id, attempts", lambda p: [(k, a, self.tries.get((k, a), 0), self.age)
                                                                    for k, a in sorted(self.pending)])
         self.db.on("SELECT key, account_id, error, attempts", lambda p: [(k, a, e, self.tries.get((k, a), 0))

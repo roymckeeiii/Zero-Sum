@@ -209,7 +209,7 @@ def messages(q):
                   if more and by_acc.get(a["id"])), default=None)
     shown = [it for it in items if cutoff is None or it["ts"] >= cutoff][:limit]
     ids_shown = {(it["account"], it["id"]) for it in shown}
-    for (_, token, more), a in zip(fetched, accs):
+    for (_, token, _more), a in zip(fetched, accs):
         held = [it["id"] for it in by_acc.get(a["id"], []) if (a["id"], it["id"]) not in ids_shown]
         if held or token:
             nxt[a["id"]] = {"t": token, "b": held}

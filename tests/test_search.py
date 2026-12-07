@@ -75,7 +75,7 @@ class Search(unittest.TestCase):
         got = {i["id"]: (i["email"], i["folder"]) for i in d["items"]}
         self.assertEqual(got["a1"], ("a@x.com", "Sent"))
         self.assertEqual(got["b1"], ("b@x.com", "Archived"))
-        for acc, q in fake.calls:
+        for _acc, q in fake.calls:
             self.assertNotIn("labelIds", q)
             self.assertEqual(q["q"], ["invoice"])  # the user's query passes through unchanged
 
