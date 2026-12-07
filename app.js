@@ -9,7 +9,7 @@ async function api(path, body) {
   try {
     r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "zero-sum" },
       body: JSON.stringify(body) } : {});
-  } catch (e) {  // never reached the app: offline, or an expired sign-in redirected to the login page
+  } catch {  // never reached the app: offline, or an expired sign-in redirected to the login page
     throw new Error("Could not reach Zero Sum. Reload the page (your sign-in may have expired).");
   }
   const d = await r.json().catch(() => null);

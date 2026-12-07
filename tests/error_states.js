@@ -3,7 +3,7 @@
 // which fetch reports as a bare network error) gets a message that says what to do.
 "use strict";
 const { load } = require("./dom_sandbox");
-const { t: { S, loadAccounts, api, previewText }, els, pending, settle } = load(["S", "loadAccounts", "api", "previewText"]);
+const { t: { loadAccounts, api, previewText }, els, pending, settle } = load(["loadAccounts", "api", "previewText"]);
 const fail = (why) => { console.log(`ERROR-STATES FAIL ${why}`); process.exit(1); };
 (async () => {
   await settle();

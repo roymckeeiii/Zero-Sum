@@ -1,5 +1,6 @@
 """Static checks with the settings in pyproject.toml: ruff (pyflakes when ruff is not installed) and mypy on the app's
-modules. Each is skipped when its tool is not installed, like the node page tests; `pip install ruff mypy`."""
+modules; ESLint (eslint.config.mjs, core rules only) on app.js and the page tests. Each is skipped when its tool is not
+installed, like the node page tests; `pip install ruff mypy`, `npm install -g eslint`."""
 import glob, importlib.util, os, shutil, subprocess, sys, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -25,6 +26,12 @@ class Lint(unittest.TestCase):
     @unittest.skipUnless(shutil.which("mypy"), "mypy not installed")
     def test_mypy_finds_nothing(self):
         r = run(["mypy"], timeout=600)   # the files and options are in pyproject.toml
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+    @unittest.skipUnless(shutil.which("eslint"), "eslint not installed")
+    def test_eslint_finds_nothing(self):
+        r = run(["eslint", "app.js", "tests"])   # the rules are in eslint.config.mjs
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 

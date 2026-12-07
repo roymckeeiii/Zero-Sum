@@ -2,7 +2,7 @@
 // cannot be ticked without AI, and a mailbox size Gmail did not give is "unknown", not "of 0 (0%)".
 "use strict";
 const { load } = require("./dom_sandbox");
-const { t: { loadPlans, loadProgress, aiTag }, els, pending, settle, ok } = load(["loadPlans", "loadProgress", "aiTag"]);
+const { t: { loadPlans, aiTag }, els, pending, settle, ok } = load(["loadPlans", "aiTag"]);
 const fail = (why) => { console.log(`AI-TEXTS FAIL ${why}`); process.exit(1); };
 const answer = (url, body) => { const i = pending.findIndex((x) => x.url === url); if (i < 0) fail(`no request ${url}`); pending.splice(i, 1)[0].resolve(ok(body)); };
 const tick = () => new Promise((r) => setTimeout(r, 0));
