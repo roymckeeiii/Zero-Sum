@@ -488,7 +488,8 @@ node --check app.js
 
 `pyproject.toml` holds the static-check settings: ruff, and mypy (gradual: the app's modules are checked inside
 unannotated functions too; `access.py`, `izdb.py`, `guard.py`, `collector.py`, `analytics.py`, `cleanup.py`,
-`aisort.py`, `tools/check_upstream.py` and the shared test fakes in `tests/fakes.py` must be fully annotated). `eslint.config.mjs` holds ESLint's, core rules only, for `app.js` and the page tests.
+`aisort.py`, `inbox.py`, `tools/check_upstream.py` and the shared test fakes in `tests/fakes.py` must be fully
+annotated). `eslint.config.mjs` holds ESLint's, core rules only, for `app.js` and the page tests.
 `tests/test_fakes.py` holds those fakes to the signatures and errors of `core.gmail`, `core.Accounts` and psycopg.
 `tests/test_static.py` runs all three as part of the suite when the tools are installed (`pip install ruff mypy`,
 `npm install -g eslint`), and pyflakes when only that is.

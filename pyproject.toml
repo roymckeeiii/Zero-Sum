@@ -41,10 +41,11 @@ cache_dir = "/dev/null"
 ignore_missing_imports = true
 
 # Stricter for the sign-in check, the Inbox Zero schema contract, the sender guard every destructive path ends in, the
-# collector, analytics, the cleanup facade, AI sort, the upstream check, and the fakes every test relies on: every
-# function annotated, no bare generics.
+# collector, analytics, the cleanup facade, AI sort, the upstream check, the merged inbox, and the fakes every test
+# relies on: every function annotated, no bare generics.
 [[tool.mypy.overrides]]
-module = ["access", "izdb", "guard", "analytics", "cleanup", "collector", "aisort", "check_upstream", "fakes"]
+module = ["access", "izdb", "guard", "analytics", "cleanup", "collector", "aisort", "check_upstream", "inbox",
+          "fakes"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 disallow_any_generics = true

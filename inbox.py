@@ -15,11 +15,16 @@ those messages are held back in the page token (`next`, with each account's Gmai
 "load more". An account that fails (listing, its labels, or a message's metadata, e.g. a revoked login) shows in
 `errors` and the others still answer; only a message that vanished between list and get (404) is skipped silently."""
 import base64, binascii, email.utils, json, re, time, urllib.parse
+from collections.abc import Collection
+from typing import Any
 
 from core import ACC, POOL, db, gmail, header, labels
 from guard import is_protected, protected_set
 
-_meta: dict = {}  # (account id, message id) -> (time, item)
+Item = dict[str, Any]   # a message as the page gets it (meta())
+Page = dict[str, dict[str, Any]]   # account id -> {"t": Gmail page token, "b": held-back message ids}
+
+_meta: dict[tuple[str, str], tuple[float, Item]] = {}  # (account id, message id) -> (time, item)
 
 
 SCOPES = ("inbox", "all", "sent", "spamtrash", "label")
@@ -27,7 +32,7 @@ SEARCH_PAGE_MAX = 50  # results per search page, all accounts together
 MESSAGE_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")  # path-safe; Gmail ids are hex
 
 
-def folder_of(label_ids):
+def folder_of(label_ids: Collection[str]) -> str:
     """Where a message lives, for search results: Trash/Spam win, then Inbox, Sent, Drafts, else Archived."""
     for sys_id, name in (("TRASH", "Trash"), ("SPAM", "Spam"), ("INBOX", "Inbox"), ("SENT", "Sent"), ("DRAFT", "Drafts")):
         if sys_id in label_ids:
@@ -35,7 +40,7 @@ def folder_of(label_ids):
     return "Archived"
 
 
-def scope_query(scope, label=""):
+def scope_query(scope: str, label: str | None = "") -> tuple[str, str]:
     """(extra Gmail q term, URL params) for a search scope; inbox keeps the INBOX label filter it always had."""
     if scope == "inbox":
         return "", "&labelIds=INBOX"
@@ -52,7 +57,7 @@ def scope_query(scope, label=""):
     raise ValueError("bad scope")
 
 
-def label_ids_for(lab, name):
+def label_ids_for(lab: dict[str, str], name: str) -> list[str]:
     """Ids of this account's label(s) named exactly `name` ({id: name} from core.labels); Gmail label names are
     case-insensitive, so a case-only difference still matches, but "A/B" never matches "A-B"."""
     want = name.strip()
@@ -60,11 +65,11 @@ def label_ids_for(lab, name):
     return exact or [i for i, n in lab.items() if n.lower() == want.lower()]
 
 
-def encode_page(tokens):
+def encode_page(tokens: Page) -> str:
     return base64.urlsafe_b64encode(json.dumps(tokens, sort_keys=True).encode()).decode() if tokens else ""
 
 
-def decode_page(page):
+def decode_page(page: str | None) -> Page | None:
     if not page:
         return None
     try:
@@ -81,17 +86,17 @@ def decode_page(page):
     return {k: {"t": v.get("t", ""), "b": list(v.get("b", []))} for k, v in d.items()}
 
 
-def recipients(to_header):
+def recipients(to_header: str | None) -> str:
     """Display form of a To header: names (or addresses), comma-separated, at most 3 then "+N"."""
     people = [n or a for n, a in email.utils.getaddresses([to_header or ""]) if n or a]
     return ", ".join(people[:3]) + (f" +{len(people) - 3}" if len(people) > 3 else "")
 
 
-def meta(account, mid):
+def meta(account: dict[str, Any], mid: str) -> Item:
     k = (account["id"], mid)
-    t, item = _meta.get(k, (0, None))
-    if item and time.time() - t < 120:
-        return item
+    t, cached = _meta.get(k, (0, None))
+    if cached and time.time() - t < 120:
+        return cached
     m = gmail(account["id"], f"/messages/{mid}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject")
     hs = m.get("payload", {}).get("headers", [])
     name, addr = email.utils.parseaddr(header(hs, "from"))
@@ -108,11 +113,11 @@ def meta(account, mid):
     return item
 
 
-def rules_for(items):
-    by_acc: dict = {}
+def rules_for(items: list[Item]) -> dict[tuple[str, str], list[dict[str, str]]]:
+    by_acc: dict[str, list[str]] = {}
     for it in items:
         by_acc.setdefault(it["account"], []).append(it["id"])
-    out: dict = {}
+    out: dict[tuple[str, str], list[dict[str, str]]] = {}
     if not by_acc:
         return out
     with db() as c:
@@ -126,8 +131,8 @@ def rules_for(items):
     return out
 
 
-def accounts():
-    def one(a):
+def accounts() -> list[dict[str, Any]]:
+    def one(a: dict[str, Any]) -> dict[str, Any]:
         try:
             return {**a, "unread": gmail(a["id"], "/labels/INBOX").get("threadsUnread", 0), "ok": True}
         except Exception as e:  # noqa: BLE001 - shown per account in the UI
@@ -135,7 +140,7 @@ def accounts():
     return list(POOL.map(one, ACC.list()))
 
 
-def messages(q):
+def messages(q: dict[str, list[str]]) -> dict[str, Any]:
     limit = max(10, min(int(q.get("limit", ["30"])[0]), 200))
     only = q.get("account", [""])[0]
     search = q.get("q", [""])[0].strip()
@@ -147,7 +152,8 @@ def messages(q):
     if page is not None:  # "load more": only the accounts that still had results, from where each stopped
         accs = [a for a in accs if a["id"] in page]
     limit = min(limit, SEARCH_PAGE_MAX)
-    errors, nxt = [], {}
+    errors: list[dict[str, str]] = []
+    nxt: Page = {}
     acct_params = {a["id"]: params for a in accs}
     if scope == "label":
         name = q.get("label", [""])[0]
@@ -164,7 +170,7 @@ def messages(q):
     per = max(1, limit // max(1, len(accs)))  # per-account pages add up to at most `limit`
     state = page or {}
 
-    def ids(a):
+    def ids(a: dict[str, Any]) -> tuple[list[tuple[dict[str, Any], str]], str, bool]:
         """This account's candidates, newest first: ids held back from the last page, then a fresh page from Gmail
         when fewer than `per` are held back. Returns (pairs, gmail token or "", has_more)."""
         st = state.get(a["id"], {"t": "", "b": []})
@@ -184,9 +190,9 @@ def messages(q):
         new_token = d.get("nextPageToken") or ""
         return [(a, m) for m in held] + [(a, m["id"]) for m in d.get("messages", [])], new_token, bool(new_token)
 
-    meta_errors: dict = {}
+    meta_errors: dict[str, str] = {}
 
-    def safe_meta(p):
+    def safe_meta(p: tuple[dict[str, Any], str]) -> Item | None:
         try:
             return meta(*p)
         except Exception as e:  # noqa: BLE001
@@ -202,7 +208,7 @@ def messages(q):
     # One order across accounts and pages: an account with more mail in Gmail may still hold messages newer than
     # another account's oldest candidate, so nothing older than the newest such boundary is shown yet; the rest is
     # held back in the page token and shown, in order, on "load more".
-    by_acc: dict = {}
+    by_acc: dict[str, list[Item]] = {}
     for it in items:
         by_acc.setdefault(it["account"], []).append(it)
     cutoff = max((by_acc[a["id"]][-1]["ts"] for (_, _, more), a in zip(fetched, accs)
@@ -222,10 +228,10 @@ def messages(q):
     return {"items": items, "errors": errors, "scope": scope, "next": encode_page(nxt)}
 
 
-def body_of(payload):
-    found = {}
+def body_of(payload: dict[str, Any]) -> tuple[str, str]:
+    found: dict[str, str] = {}
 
-    def walk(p):
+    def walk(p: dict[str, Any]) -> None:
         mt, data = p.get("mimeType", ""), p.get("body", {}).get("data")
         if data and mt in ("text/html", "text/plain") and mt not in found:
             found[mt] = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
@@ -237,7 +243,7 @@ def body_of(payload):
     return "text", found.get("text/plain", "")
 
 
-def message(q):
+def message(q: dict[str, list[str]]) -> dict[str, Any]:
     acc, mid = q["account"][0], q["id"][0]
     if not re.fullmatch(r"[0-9a-f]{6,32}", mid):
         raise ValueError("bad id")
@@ -255,12 +261,12 @@ ACTIONS = {"archive": {"removeLabelIds": ["INBOX"]}, "inbox": {"addLabelIds": ["
            "delete": None}
 
 
-def _gmail_id(value):
+def _gmail_id(value: object) -> str | None:
     """A Gmail thread or message id (hex) as sent in a request, else None: it goes into an API path."""
     return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{6,32}", value) else None
 
 
-def action(d):
+def action(d: dict[str, Any]) -> dict[str, Any]:
     act, tid, mid = d.get("action"), _gmail_id(d.get("threadId")), _gmail_id(d.get("id"))
     if not isinstance(act, str) or act not in ACTIONS or not tid:
         raise ValueError("bad action")
