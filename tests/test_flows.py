@@ -36,7 +36,7 @@ class Mailbox:
 
     def add(self, acc, mid, sender, subject, labels=("INBOX",), age=0, thread=None):
         self.box.setdefault(acc, {})[mid] = {"from": sender, "subject": subject, "labels": set(labels),
-                                             "ts": NOW - age, "thread": thread or "t" + mid, "snippet": subject.lower()}
+                                             "ts": NOW - age, "thread": thread or "f" + mid, "snippet": subject.lower()}
 
     def where(self, acc, mid):
         return set(self.box[acc][mid]["labels"])
@@ -53,7 +53,10 @@ class Mailbox:
             op, val = term.split(":", 1)
             val = val.strip('"').lower()
             labs = m["labels"]
-            if op == "from":
+            if op == "subject" and val.startswith("(") and val.endswith(")"):   # keep words: any, as whole words
+                words = [w.strip('"') for w in re.findall(r'"[^"]*"|[^\s()]+', val[1:-1]) if w != "OR"]
+                hit = any(re.search(rf"\b{re.escape(w)}\b", m["subject"].lower()) for w in words)
+            elif op == "from":
                 hit = val in m["from"].lower()   # Gmail's from: is a token match, not an exact address
             elif op == "in":
                 hit = {"inbox": "INBOX" in labs, "trash": "TRASH" in labs, "spam": "SPAM" in labs,
@@ -71,7 +74,7 @@ class Mailbox:
         return hit != neg
 
     def search(self, acc, q, label_ids=(), spam_trash=False):
-        terms = re.findall(r'-?\w+:"[^"]*"|-?\{[^}]*\}|\S+', q or "")
+        terms = re.findall(r'-?\w+:"[^"]*"|-?\w+:\([^)]*\)|-?\{[^}]*\}|\S+', q or "")
         found = []
         for mid, m in self.box.get(acc, {}).items():
             if not spam_trash and m["labels"] & {"SPAM", "TRASH"} and not re.search(r"(^|[\s{])in:(trash|spam)", q or ""):
@@ -548,6 +551,56 @@ class AiSortPlanApplyUndo(Flow):
         # every AI call was counted against today's cap: one plan, one preview, one sort batch
         self.assertEqual(len(self.ai.requests), 3)
         self.assertEqual([v for k, v in self.db.settings.items() if k.startswith("ai_calls:")], ["3"])
+
+
+class InboxTabActions(Flow):
+    def test_read_a_message_delete_it_and_undo_from_the_toast_then_archive_a_thread(self):
+        msg = self.ok("GET", "/api/message?account=acc1&id=a00004")
+        self.assertEqual((msg["subject"], msg["email"]), ("Lunch on Friday?", ME))
+        self.ok("POST", "/api/action", {"account": "acc1", "threadId": "fa00004", "action": "read"})
+        self.assertEqual(self.g.where("acc1", "a00004"), {"INBOX"})
+        self.assertEqual(self.ok("GET", "/api/accounts")[0]["unread"], 0)
+
+        # Delete: only that message, to Trash, with the journal entry the toast's Undo names
+        out = self.ok("POST", "/api/action", {"account": "acc1", "threadId": "fa00001", "id": "a00001", "action": "delete"})
+        self.assertEqual(out["count"], 1)
+        self.assertEqual(self.g.where("acc1", "a00001"), {"INBOX", "TRASH"})
+        self.assertNotIn(("acc1", "a00001"), self.inbox_ids())
+        self.assertEqual(self.ok("POST", "/api/undo", {"id": out["undo"]})["restored"], 1)
+        self.assertEqual(self.g.where("acc1", "a00001"), {"INBOX"})
+        self.assertIn(("acc1", "a00001"), self.inbox_ids())
+
+        # a protected sender's mail is refused before Gmail changes anything
+        self.ok("POST", "/api/sender", {"addr": PAL, "action": "protect"})
+        code, err = self.call("POST", "/api/action", {"account": "acc1", "threadId": "fa00004", "id": "a00004",
+                                                     "action": "delete"})
+        self.assertEqual(code, 409, err)
+        self.assertEqual(self.g.where("acc1", "a00004"), {"INBOX"})
+
+        # Archive works on the thread
+        self.ok("POST", "/api/action", {"account": "acc2", "threadId": "fb00001", "action": "archive"})
+        self.assertEqual(self.g.where("acc2", "b00001"), set())
+        self.assertNotIn(("acc2", "b00001"), self.inbox_ids())
+
+
+class WordPlanApplyUndo(Flow):
+    def test_a_word_plan_keeps_and_stars_orders_quarantines_the_rest_and_undo_puts_it_back(self):
+        before = {(a, i): self.g.where(a, i) for a in self.g.box for i in self.g.box[a]}
+        plan = {"addr": SHOP, "groups": [{"label": "Orders", "words": ["order"], "action": "keep"}],
+                "default": "quarantine"}
+        steps = self.ok("POST", "/api/sender/preview", plan)["steps"]
+        self.assertEqual([(s["what"], s["total"]) for s in steps], [("Orders", 1), ("everything else", 3)])
+        out = self.ok("POST", "/api/ai/apply", plan)
+        self.assertEqual([r["ok"] for r in out["results"]], [True, True], out)
+        q1 = next(i for i, n in self.g.labels["acc1"].items() if n == "Quarantine")
+        self.assertEqual(self.g.where("acc1", "a00002"), {"INBOX", "STARRED"})
+        self.assertEqual(self.g.where("acc1", "a00001"), {q1})
+        self.assertEqual(self.g.where("acc1", "a00003"), {q1})
+        self.assertEqual(self.g.where("acc1", "a00005"), {"INBOX"})   # not the shop's mail
+        self.assertEqual(len(self.g.filters["acc1"]), 2)                # keep & star, and quarantine the rest
+        for u in self.ok("GET", "/api/undo")["actions"]:
+            self.ok("POST", "/api/undo", {"id": u["id"]})
+        self.assertEqual({(a, i): self.g.where(a, i) for a in self.g.box for i in self.g.box[a]}, before)
 
 
 if __name__ == "__main__":
