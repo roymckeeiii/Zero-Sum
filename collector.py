@@ -4,6 +4,7 @@ of the whole history (or the last BACKFILL_DAYS) a batch at a time, and a refres
 30 days. Sent mail, drafts and chats are skipped."""
 import email.utils, os, re, threading, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 from core import ACC, db, gmail, gmail_list, header, log, set_setting, setting
 
@@ -15,18 +16,18 @@ CPOOL = ThreadPoolExecutor(max_workers=8)
 COLLECT_LOCK = threading.Lock()
 
 
-def qs(query):
+def qs(query: str) -> str:
     return "/messages?q=" + urllib.parse.quote(query)
 
 
-def parse_unsub(value):
+def parse_unsub(value: str | None) -> str | None:
     links = re.findall(r"<([^>]+)>", value or "")
     https = next((u for u in links if u.lower().startswith("https://")), None)
     mailto = next((u for u in links if u.lower().startswith("mailto:")), None)
     return https or mailto
 
 
-def _store(acc_id, ids, refill=False):
+def _store(acc_id: str, ids: list[str], refill: bool = False) -> int:
     if not ids:
         return 0
     with db() as c:
@@ -36,7 +37,7 @@ def _store(acc_id, ids, refill=False):
     if refill:  # fetch them all again: fills subject + snippet, and sets inbox from the labels Gmail has now
         todo = list(ids)
 
-    def fetch(mid):
+    def fetch(mid: str) -> tuple[Any, ...] | Exception | None:
         try:
             m = gmail(acc_id, f"/messages/{mid}?format=metadata&metadataHeaders=From&metadataHeaders=List-Unsubscribe"
                               "&metadataHeaders=List-Unsubscribe-Post&metadataHeaders=Subject")
@@ -65,7 +66,7 @@ def _store(acc_id, ids, refill=False):
     return len(rows)
 
 
-def collect_account(acc):
+def collect_account(acc: dict[str, Any]) -> int:
     a = acc["id"]
     with db() as c:
         st = c.execute("SELECT extract(epoch from newest), extract(epoch from oldest), backfill_done "
@@ -117,7 +118,7 @@ def collect_account(acc):
     return added
 
 
-def _widen_backfill():
+def _widen_backfill() -> None:
     """Back-fills marked done under an older, shorter BACKFILL_DAYS (e.g. 180 days) resume when the limit is raised or
     removed (0 = all history): the stored horizon is compared with the current one."""
     now_h = BACKFILL_DAYS if BACKFILL_DAYS > 0 else 10 ** 6
@@ -131,7 +132,7 @@ def _widen_backfill():
         set_setting("backfill_horizon", now_h)
 
 
-def collect_all():
+def collect_all() -> None:
     if not COLLECT_LOCK.acquire(blocking=False):
         return
     try:
@@ -157,7 +158,7 @@ def collect_all():
         COLLECT_LOCK.release()
 
 
-def collect_status():
+def collect_status() -> list[dict[str, Any]]:
     with db() as c:
         rows = {r[0]: r[1:] for r in c.execute(
             "SELECT s.account_id, s.backfill_done, s.oldest, s.updated_at, s.error, "
