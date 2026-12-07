@@ -122,6 +122,9 @@ class Mailbox:
         m = re.fullmatch(r"/messages/([^/]+)", u.path)
         if m and method == "GET":
             return self._message(acc, m.group(1))
+        m = re.fullmatch(r"/labels/(Label_\d+)", u.path)
+        if m:
+            return {"id": m.group(1), "messagesTotal": sum(m.group(1) in x["labels"] for x in self.box.get(acc, {}).values())}
         if u.path == "/labels/INBOX":
             return {"threadsUnread": len({x["thread"] for x in self.box.get(acc, {}).values()
                                           if {"INBOX", "UNREAD"} <= x["labels"]})}
@@ -153,7 +156,7 @@ class Tables(Db):
     def __init__(self):
         super().__init__()
         self.msg, self.journal, self.settings, self.plans, self.sorts, self.sorted = {}, {}, {}, {}, {}, set()
-        self.logs, self.lock = [], threading.RLock()
+        self.logs, self.lock, self.qarch = [], threading.RLock(), set()
 
     def collected(self, acc, mid, sender, subject, inbox=True, age=0):
         self.msg[(acc, mid)] = {"from": sender, "subject": subject, "snippet": subject.lower(), "inbox": inbox,
@@ -242,6 +245,17 @@ class Tables(Db):
         if s.startswith("UPDATE unified.action_log SET undone_at = now()"):
             if self.journal[p[0]]["started"] == p[1]:
                 self.journal[p[0]]["undone"] = now
+            return []
+        # unified.quarantine_archived: what was already archived when it was quarantined (Release keeps it archived)
+        if s.startswith("INSERT INTO unified.quarantine_archived"):
+            self.qarch.update((p[0], i) for i in p[1])
+            return []
+        if s.startswith("DELETE FROM unified.quarantine_archived WHERE account_id = %s"):
+            self.qarch -= {(p[0], i) for i in p[1]}
+            return []
+        if s.startswith("SELECT id FROM unified.quarantine_archived"):
+            return [(i,) for i in p[1] if (p[0], i) in self.qarch]
+        if "unified.quarantine_archived" in s:   # left_at bookkeeping: kept while an undo can still put mail back
             return []
         # unified.settings (the daily AI call count)
         if s.startswith("INSERT INTO unified.settings (k, v) VALUES (%s, '1')"):
@@ -601,6 +615,40 @@ class WordPlanApplyUndo(Flow):
         for u in self.ok("GET", "/api/undo")["actions"]:
             self.ok("POST", "/api/undo", {"id": u["id"]})
         self.assertEqual({(a, i): self.g.where(a, i) for a in self.g.box for i in self.g.box[a]}, before)
+
+
+class QuarantineTab(Flow):
+    def test_quarantine_a_sender_release_it_then_quarantine_again_delete_all_and_undo(self):
+        out = self.ok("POST", "/api/sender", {"addr": SHOP, "action": "quarantine"})
+        self.assertEqual([r["ok"] for r in out["results"]], [True, True], out)
+        self.assertEqual(self.ok("GET", "/api/quarantine/count"), {"total": 4})
+        tab = self.ok("GET", "/api/quarantine")
+        self.assertEqual([(g["addr"], g["count"]) for g in tab["senders"]], [(SHOP, 4)])   # not the decoy
+        self.assertEqual(self.inbox_ids(), [("acc1", "a00004"), ("acc1", "a00005")])
+
+        # Release the sender: what came from the inbox goes back there, what was archived stays archived, and the
+        # quarantine filter goes, so new mail reaches the inbox again
+        out = self.ok("POST", "/api/quarantine", {"action": "release", "sender": SHOP})
+        self.assertTrue(all(r["ok"] for r in out["results"]), out)
+        self.assertEqual(self.g.where("acc1", "a00001"), {"INBOX"})
+        self.assertEqual(self.g.where("acc1", "a00003"), set())
+        self.assertEqual(self.g.where("acc2", "b00001"), {"INBOX"})
+        self.assertEqual(self.g.filters["acc1"], [])
+        self.assertEqual(self.ok("GET", "/api/quarantine/count"), {"total": 0})
+
+        # Quarantine again, then Delete all: to Trash, and the Undo puts it back in Quarantine
+        self.ok("POST", "/api/sender", {"addr": SHOP, "action": "quarantine"})
+        q1 = next(i for i, n in self.g.labels["acc1"].items() if n == "Quarantine")
+        out = self.ok("POST", "/api/quarantine", {"action": "delete", "all": True})
+        self.assertTrue(all(r["ok"] for r in out["results"]), out)
+        self.assertEqual(self.g.where("acc1", "a00001"), {"TRASH"})
+        undo = [u for u in self.ok("GET", "/api/undo")["actions"] if u["note"].startswith("quarantine delete")]
+        self.assertEqual(sorted((u["email"], u["count"]) for u in undo), [(ME, 3), (TWO, 1)])
+        for u in undo:
+            self.ok("POST", "/api/undo", {"id": u["id"]})
+        self.assertEqual(self.g.where("acc1", "a00001"), {q1})
+        self.assertEqual(self.g.where("acc1", "a00003"), {q1})
+        self.assertEqual(self.ok("GET", "/api/quarantine/count"), {"total": 4})
 
 
 if __name__ == "__main__":
