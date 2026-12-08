@@ -19,7 +19,7 @@ class EnvContract(unittest.TestCase):
     def test_it_lists_exactly_the_variables_the_code_reads(self):
         used = set()
         for path in glob.glob(os.path.join(ROOT, "*.py")) + glob.glob(os.path.join(ROOT, "tools", "*.py")):
-            used |= set(re.findall(r'os\.environ(?:\.get\(|\[)\s*"([A-Z][A-Z0-9_]*)"', read(path)))
+            used |= set(re.findall(r'(?:os\.environ(?:\.get\(|\[)|env_number\()\s*"([A-Z][A-Z0-9_]*)"', read(path)))
         self.assertEqual(used, set(contract()))
 
     def test_kinds_are_known_and_sign_in_and_secrets_are_required(self):

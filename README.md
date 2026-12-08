@@ -389,7 +389,7 @@ All settings are environment variables; see [`.env.example`](.env.example).
 | `INBOX_ZERO_URL` | empty | your Inbox Zero address, for links |
 | `ADMIN_DATABASE_URL` | | only for `init-db` |
 | `PORT` | `8080` | inside the container |
-| `COLLECT_EVERY_MIN`, `RULES_EVERY_MIN` | `15`, `10` | background jobs |
+| `COLLECT_EVERY_MIN`, `RULES_EVERY_MIN` | `15`, `10` | background jobs, in minutes (1 to 1440; anything else stops the app at start, as does a `PORT` outside 1 to 65535 or a `GMAIL_UNITS_PER_SEC` outside 0.01 to 10000) |
 | `RULES_AUTO_MAX_DELETES` | `3` | most rule copies the automatic sync deletes between two "Sync now" (counted across runs); the rest wait for "Sync now" |
 | `BACKFILL_DAYS`, `BACKFILL_STEP` | `0` (all history), `2000` | how far back the collector reads (days; 0 = to the account's first email), and how much per run per account |
 | `MAX_BULK` | `200000` | most emails one bulk action touches per account |

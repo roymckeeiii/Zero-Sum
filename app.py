@@ -354,6 +354,13 @@ class Server(ThreadingHTTPServer):
             self.conns.release()
 
 
+def settings():
+    """(COLLECT_EVERY_MIN, RULES_EVERY_MIN, PORT, GMAIL_UNITS_PER_SEC) as the app runs with them: read at start, each
+    in the range it can run with, or the app does not start (core.env_number)."""
+    return (core.env_number("COLLECT_EVERY_MIN", 15, 1, 1440), core.env_number("RULES_EVERY_MIN", 10, 1, 1440),
+            core.env_number("PORT", 8080, 1, 65535), core.env_number("GMAIL_UNITS_PER_SEC", 50.0, 0.01, 10000.0, float))
+
+
 def every(seconds, fn, first_delay):
     def loop():
         time.sleep(first_delay)
@@ -502,16 +509,16 @@ if __name__ == "__main__":
         first_run(lambda: adopt_filters_cli(sys.argv[2:]))
         raise SystemExit(0)
     mode = sign_in_mode()
+    collect_min, rules_min, port, _ = settings()   # checked before anything else starts
     first_run(init_schema)
     if not ALLOWED:
         raise SystemExit("ALLOWED_EMAILS is empty: set it to the address(es) your auth proxy lets in")
     check_upstream_schema()
-    every(60 * int(os.environ.get("COLLECT_EVERY_MIN", "15")), collector.collect_all, 20)
-    every(60 * int(os.environ.get("COLLECT_EVERY_MIN", "15")), aisort.ai_sort_new, 120)
-    every(60 * int(os.environ.get("COLLECT_EVERY_MIN", "15")), actions.retry_protect, 40)   # unfinished protections
-    every(60 * int(os.environ.get("COLLECT_EVERY_MIN", "15")), ai.background_plan, 300)
-    every(60 * int(os.environ.get("RULES_EVERY_MIN", "10")), auto_rules, 60)
-    port = int(os.environ.get("PORT", "8080"))
+    every(60 * collect_min, collector.collect_all, 20)
+    every(60 * collect_min, aisort.ai_sort_new, 120)
+    every(60 * collect_min, actions.retry_protect, 40)   # unfinished protections
+    every(60 * collect_min, ai.background_plan, 300)
+    every(60 * rules_min, auto_rules, 60)
     print(f"zero-sum on {LISTEN_HOST}:{port}, allowed: {len(ALLOWED)} address(es); sign-in: "
           + (f"Cloudflare Access token ({access.TEAM})" if mode == "token" else
              f"UNVERIFIED: the {AUTH_HEADER} header as sent (ALLOW_HEADER_TRUST=1; local development only)"),

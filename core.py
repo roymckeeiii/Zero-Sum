@@ -17,6 +17,23 @@ MASTER = os.environ.get("MASTER_EMAIL", "").strip().lower()  # whose rules are c
 # default) = every Google mailbox in the database, as before: fine when the Inbox Zero instance has one user.
 OWNERS = [x.strip() for x in os.environ.get("ACCOUNT_OWNERS", "").split(",") if x.strip()]
 POOL = ThreadPoolExecutor(max_workers=24)
+
+
+def env_number(name, default, low, high, kind=int):
+    """A number setting from the environment (unset or empty: `default`), from `low` to `high`. Anything else (not a
+    number, NaN, infinity, out of range) stops the app at start with a sentence naming the setting: a zero or negative
+    interval ran a job in a tight loop, and a zero Gmail rate divided by zero on every call."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = kind(raw)
+    except (ValueError, OverflowError):
+        value = None
+    if value is None or value != value or not low <= value <= high:   # value != value: NaN
+        what = "a whole number" if kind is int else "a number"
+        raise SystemExit(f"zero-sum: {name} must be {what} from {low} to {high}, not {raw[:40]!r}")
+    return value
 _key = None
 
 
@@ -274,7 +291,7 @@ ACC = Accounts()
 class Bucket:
     """Per-account token bucket in Gmail quota units. Gmail allows 15,000 units per user per minute (250/s), and
     Inbox Zero spends from the same per-user quota, so this keeps well below: GMAIL_UNITS_PER_SEC (default 50)."""
-    RATE = float(os.environ.get("GMAIL_UNITS_PER_SEC", "50"))
+    RATE = env_number("GMAIL_UNITS_PER_SEC", 50.0, 0.01, 10000.0, float)
 
     def __init__(self):
         self.lock, self.tokens, self.at = threading.Lock(), self.RATE * 5, time.monotonic()
