@@ -98,7 +98,11 @@ def watched(tag: str) -> dict[str, str]:
 
 def main(argv: Sequence[str]) -> int:
     try:
-        old = argv[1] if len(argv) > 1 else open(os.path.join(HERE, "inbox-zero.version")).read().strip()
+        if len(argv) > 1:
+            old = argv[1]
+        else:
+            with open(os.path.join(HERE, "inbox-zero.version"), encoding="utf-8") as f:
+                old = f.read().strip()
         new = argv[2] if len(argv) > 2 else latest_release()
         if old == new:
             print(f"up to date: {old}")

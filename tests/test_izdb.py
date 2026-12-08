@@ -57,14 +57,16 @@ class Sources(unittest.TestCase):
     def test_sql_only_names_upstream_tables_that_are_in_the_contract(self):
         used = set()
         for path in glob.glob(os.path.join(ROOT, "*.py")):
-            src = open(path, encoding="utf-8").read()
+            with open(path, encoding="utf-8") as f:
+                src = f.read()
             used |= set(re.findall(r'(?:FROM|JOIN|INTO|UPDATE)\s+\\?"([A-Z]\w*)\\?"', src))
         self.assertEqual(used, set(izdb.TABLES) | set(izdb.OWNER_SCOPE))
 
     def test_enum_casts_in_the_sources_are_in_the_contract(self):
         used = set()
         for path in glob.glob(os.path.join(ROOT, "*.py")):
-            used |= set(re.findall(r'::\\?"(\w+)\\?"', open(path, encoding="utf-8").read()))
+            with open(path, encoding="utf-8") as f:
+                used |= set(re.findall(r'::\\?"(\w+)\\?"', f.read()))
         self.assertLessEqual(used - {"{ENUM[f]}"}, set(izdb.ENUMS))
         self.assertLessEqual(set(izdb.ENUM.values()), set(izdb.ENUMS))
 

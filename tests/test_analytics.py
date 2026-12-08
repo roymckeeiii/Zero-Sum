@@ -70,7 +70,8 @@ class Chart(unittest.TestCase):
                            env={**os.environ, "TZ": "America/New_York"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("LOCAL-TIMES OK", r.stdout)
-        js = open(os.path.join(os.path.dirname(HERE), "app.js"), encoding="utf-8").read()
+        with open(os.path.join(os.path.dirname(HERE), "app.js"), encoding="utf-8") as f:
+            js = f.read()
         self.assertNotIn('.at.slice(0, 16)', js)     # the server's text, in the database's zone, is not shown as is
 
 

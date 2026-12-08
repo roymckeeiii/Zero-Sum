@@ -155,10 +155,6 @@ class SenderAddresses(unittest.TestCase):
             self.assertIn('from:"deals@shop.com"', q, q)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RecordIds(unittest.TestCase):
     """Undo and Restore take the id of one journal or backup row from the request body. Only a whole number (or its
     digits as text, as the page's data attributes give it) is an id: anything else is a bad request (400), not a server
@@ -188,3 +184,7 @@ class RecordIds(unittest.TestCase):
             with self.assertRaises(KeyError):     # "no such backup"
                 self.rulesync.restore({"id": good})
             self.assertEqual(self.db.said("FROM unified.rule_backup")[-1][1], (7,))
+
+
+if __name__ == "__main__":
+    unittest.main()

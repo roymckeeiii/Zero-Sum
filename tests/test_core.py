@@ -205,10 +205,6 @@ class Quota(unittest.TestCase):
         self.assertTrue(b.spare(1.5, cost=100))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FakeDb:
     """Stands in for core.db(): records inserts, answers every SELECT with no rows."""
     def __init__(self):
@@ -391,7 +387,8 @@ class Previews(unittest.TestCase):
             self.assertEqual(cleanup.subject_has(words, subject), expect, (words, subject))
 
     def test_the_browser_preview_uses_the_same_rule(self):
-        js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.js"), encoding="utf-8").read()
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.js"), encoding="utf-8") as f:
+            js = f.read()
         self.assertIn("function subjectHas(", js)
         self.assertNotIn("toLowerCase().includes(x)", js)       # the old substring previews are gone
         self.assertNotIn("sub.includes(w.toLowerCase())", js)
@@ -717,3 +714,7 @@ class BulkProtect(unittest.TestCase):
                 cleanup.protect_many({"text": "hello there\n\n"})
         finally:
             cleanup.db = old
+
+
+if __name__ == "__main__":
+    unittest.main()
