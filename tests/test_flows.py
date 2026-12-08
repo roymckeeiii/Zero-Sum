@@ -396,7 +396,8 @@ class Flow(unittest.TestCase):
             Patched(core, _labels={}),
             Patched(inbox, _meta={}),
             Patched(ai, KEY="test-key", _sleep=lambda s: None, _running={"busy": False, "done": 0, "total": 0,
-                                                                            "error": None}),
+                                                                            "error": None},
+                    utc_day=lambda: "2026-12-08"),   # one day for the whole flow, even one that runs over midnight UTC
             Patched(ai.urllib.request, urlopen=self.ai),
             Patched(gmailops, gmail_spare=lambda *a, **k: True, _background=lambda fn, *a: fn(*a)),
         ]
@@ -565,6 +566,7 @@ class AiSortPlanApplyUndo(Flow):
         # every AI call was counted against today's cap: one plan, one preview, one sort batch
         self.assertEqual(len(self.ai.requests), 3)
         self.assertEqual([v for k, v in self.db.settings.items() if k.startswith("ai_calls:")], ["3"])
+        self.assertEqual(self.db.settings["ai_calls:2026-12-08"], "3")
 
 
 class InboxTabActions(Flow):

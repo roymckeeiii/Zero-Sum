@@ -45,6 +45,20 @@ class World(unittest.TestCase):
 
 
 class DailyCap(World):
+    def test_the_day_is_the_utc_day_without_a_deprecated_clock(self):
+        # datetime.utcnow() is deprecated (Python 3.12+); the count and the progress panel read the day one way
+        import datetime, warnings
+        self.wire("{}")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            day = ai.utc_day()
+            ai._count_call()
+        self.assertEqual(day, datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))
+        self.assertEqual(self.db.said("INSERT INTO unified.settings")[0][1], (f"ai_calls:{day}",))
+        with Patched(ai, utc_day=lambda: "2026-01-02"):
+            ai._count_call()
+        self.assertEqual(self.db.said("INSERT INTO unified.settings")[1][1], ("ai_calls:2026-01-02",))
+
     def test_suggest_is_counted_like_every_other_ai_call(self):
         self.wire('{"action": "block", "keep_words": ["order"], "reason": "ok"}')
         ai.suggest({"addr": "deals@shop.com"})

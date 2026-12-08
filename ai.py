@@ -154,9 +154,14 @@ class AILimit(PermissionError):
     """The daily AI call cap (AI_MAX_CALLS_PER_DAY) is used up: nothing more is sent until the next UTC day."""
 
 
+def utc_day() -> str:
+    """Today's UTC date, YYYY-MM-DD: the day AI calls are counted under (one place, so a test can pin it)."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
 def _count_call() -> None:
     """Count AI calls per UTC day; refuse past AI_MAX_CALLS_PER_DAY so background work can't run up a bill."""
-    day = datetime.datetime.utcnow().strftime("%Y-%m-%d")
+    day = utc_day()
     with db() as c:
         n = c.execute("INSERT INTO unified.settings (k, v) VALUES (%s, '1') ON CONFLICT (k) DO UPDATE "
                       "SET v = (unified.settings.v::int + 1)::text RETURNING v::int", (f"ai_calls:{day}",)).fetchone()[0]
@@ -448,7 +453,7 @@ def progress(q: object = None) -> dict[str, Any]:
                             "GROUP BY 1 HAVING count(*) >= %s) s", (live, MIN_EMAILS)).fetchone()[0]
         planned = c.execute("SELECT count(*) FROM unified.ai_plan").fetchone()[0]
         calls = c.execute("SELECT v FROM unified.settings WHERE k = %s",
-                          (f"ai_calls:{datetime.datetime.utcnow():%Y-%m-%d}",)).fetchone()
+                          (f"ai_calls:{utc_day()}",)).fetchone()
     return {"collected": sum(coll.values()), "mailboxTotal": sum(known) if len(known) == len(totals) else None,
             "withSubject": with_subj, "ai": bool(KEY),
             "senders": senders, "planned": planned, "background": background_on(),
