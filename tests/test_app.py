@@ -237,14 +237,47 @@ class Gate(unittest.TestCase):
     def test_a_large_body_gets_time_by_its_size_and_a_late_one_is_answered_408(self):
         self.mode(token=True, header=False)
         body = json.dumps({"text": "a" * 10000}).encode()
-        with Patched(app.H, read_deadline=0.4), Patched(app, BODY_MIN_RATE=10000), \
-                contextlib.redirect_stdout(io.StringIO()):
-            # ~10 KB over ~0.8 s: past the bare 0.4 s, inside 0.4 s + 10 KB at 10 KB/s
-            self.assertTrue(self.slow_post(body, 10, 0.08).startswith(b"HTTP/1.0 200"))
-            # the client stops half way: answered 408 at the deadline, not dropped
-            t = time.monotonic()
-            self.assertTrue(self.slow_post(body, 5, 0.01).startswith(b"HTTP/1.0 408"))
-            self.assertLess(time.monotonic() - t, 3)
+        handlers, setup = [], app.H.setup
+
+        def recording_setup(h):
+            setup(h)
+            handlers.append(h)
+
+        def post_past_the_bare_deadline():
+            # half the body, then wait (on the server's own clock) until the bare deadline has passed, then the rest
+            s = socket.create_connection(("127.0.0.1", self.srv.server_address[1]), timeout=5)
+            try:
+                s.sendall((f"POST /api/sender HTTP/1.1\r\nHost: x\r\nCf-Access-Jwt-Assertion: good\r\n"
+                           f"X-Requested-With: zero-sum\r\nContent-Length: {len(body)}\r\n\r\n").encode())
+                s.sendall(body[:len(body) // 2])
+                end = time.monotonic() + 5
+                while not handlers and time.monotonic() < end:
+                    time.sleep(0.005)
+                h = handlers[-1]
+                while time.monotonic() <= h.started + h.read_deadline + 0.05:
+                    time.sleep(0.01)
+                s.sendall(body[len(body) // 2:])
+                late = time.monotonic() - h.started
+                return s.recv(200), h, late
+            finally:
+                s.close()
+
+        with Patched(app.H, read_deadline=0.4, setup=recording_setup), contextlib.redirect_stdout(io.StringIO()):
+            # past the bare 0.4 s, inside 0.4 s + the body's size at BODY_MIN_RATE (2 s at 5 KB/s: a wide margin
+            # for a loaded machine; the exact allowance is checked on the handler, not by the clock)
+            with Patched(app, BODY_MIN_RATE=5000):
+                got, h, late = post_past_the_bare_deadline()
+            self.assertTrue(got.startswith(b"HTTP/1.0 200"), got)
+            self.assertGreater(late, 0.4)
+            self.assertEqual(h.deadline.deadline, h.started + 0.4 + len(body) / 5000)
+            # the client stops half way: answered 408 at the deadline (0.4 s + 1 s at 10 KB/s), not dropped, not early
+            with Patched(app, BODY_MIN_RATE=10000):
+                t = time.monotonic()
+                got = self.slow_post(body, 5, 0.01)
+                took = time.monotonic() - t
+            self.assertTrue(got.startswith(b"HTTP/1.0 408"), got)
+            self.assertGreaterEqual(took, 0.4 + len(body) / 10000)
+            self.assertLess(took, 3)
         self.assertEqual(len(self.ran), 1)
 
     def test_a_client_still_sending_after_the_deadline_gets_the_408_not_a_reset(self):
