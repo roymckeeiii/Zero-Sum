@@ -100,7 +100,7 @@ class OneClick(unittest.TestCase):
         with open(actions.__file__, encoding="utf-8") as f:
             src = f.read()
         self.assertIn("class _Pinned(http.client.HTTPSConnection)", src)
-        self.assertNotIn("urlopen(", src.split("def _one_click(url):")[1].split("\n\n\n")[0])
+        self.assertNotIn("urlopen(", src.split("def _one_click(url: object) -> bool:")[1].split("\n\n\n")[0])
         self.assertTrue(issubclass(http.client.HTTPSConnection, http.client.HTTPConnection))
 
 

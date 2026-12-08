@@ -337,6 +337,17 @@ class InboxOrigin(World):
         self.assertEqual(self.bodies(), [{"ids": ["aa11bb"], "addLabelIds": ["Label_Q"], "removeLabelIds": ["INBOX"]},
                                          {"ids": ["aa22cc"], "addLabelIds": ["Label_Q"], "removeLabelIds": []}])
 
+    def test_a_plan_quarantine_without_the_label_id_changes_nothing(self):
+        # the caller always passes the label id; without one, Gmail must not be sent a null label
+        with self.assertRaises(ValueError):
+            cleanup._plan_action("acc1", JUNK, "quarantine", {}, "", None)
+        self.assertEqual([c for c in self.g.calls if c[2] != "GET"], [])
+
+    def test_a_sender_query_is_needed_for_an_existing_mail_change(self):
+        self.assertEqual(cleanup.actions._existing("delete", JUNK), cleanup.sender_query("delete", JUNK))
+        with self.assertRaises(ValueError):   # an action that changes no existing mail has no search to run
+            cleanup.actions._existing("keep", JUNK)
+
     def test_undoing_the_archived_part_does_not_put_it_in_the_inbox(self):
         self.db.on("UPDATE unified.action_log SET undo_started_at = now()", [("acc1", ["Label_Q"], [], ["aa22cc"], "T0")])
         cleanup.undo_action({"id": 8})
