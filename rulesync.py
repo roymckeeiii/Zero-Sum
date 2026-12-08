@@ -37,6 +37,8 @@
   MASTER_EMAIL moved to it); backups of rules still mapped, and ones the user was told to restore by hand, are kept.
 """
 import hashlib, json, threading
+from collections.abc import Collection
+from typing import Any
 
 from core import ACC, MASTER, db, env_number, label_id, labels, log, new_id, record_id, setting
 from izdb import ACTION_FIELDS, ENUM, RULE_FIELDS, has_column  # the upstream columns this copies: declared in izdb.py
@@ -59,19 +61,24 @@ MASTER_ID_KEY = "rules_master_id"   # and its Inbox Zero account id (re-linking 
 AUTO_USED_KEY = "rules_auto_deleted"   # copies the automatic sync deleted since someone last ran Sync now
 
 
+# A rule or an action as load_rules reads it: its columns by name (rules also carry "id" and "actions")
+Rule = dict[str, Any]
+Action = dict[str, Any]
+Included = Collection[tuple[str, str]]   # (master rule id, account id) pairs that are ticked
+
 NOW = "now() AT TIME ZONE 'UTC'"   # Inbox Zero (Prisma) keeps "updatedAt" as UTC in a timestamp without time zone
 
 
-def q(col):
+def q(col: str) -> str:
     return f'"{col}"'
 
 
-def sel(col):
+def sel(col: str) -> str:
     return f'{q(col)}::text' if col in ENUM else q(col)
 
 
-def load_rules(c, account_id):
-    rules = {}
+def load_rules(c: Any, account_id: str) -> dict[str, Rule]:
+    rules: dict[str, Rule] = {}
     for row in c.execute(f'SELECT id, {", ".join(sel(f) for f in RULE_FIELDS)} FROM "Rule" '
                          'WHERE "emailAccountId" = %s ORDER BY "createdAt"', (account_id,)).fetchall():
         rules[row[0]] = {"id": row[0], **dict(zip(RULE_FIELDS, row[1:])), "actions": []}
@@ -82,10 +89,10 @@ def load_rules(c, account_id):
     return rules
 
 
-def master_actions(master_id, rule):
+def master_actions(master_id: str, rule: Rule) -> list[Action]:
     """Master actions with the label name filled in (the name is what carries across accounts)."""
     lab = labels(master_id)
-    out = []
+    out: list[Action] = []
     for a in rule["actions"]:
         if a["type"] in SKIP_ACTION_TYPES:
             continue
@@ -97,14 +104,14 @@ def master_actions(master_id, rule):
     return out
 
 
-def sends(a):
+def sends(a: Action) -> bool:
     """Can this action send mail or data out of the account? Unknown types are assumed to."""
     return a["type"] not in LOCAL_ACTION_TYPES and a["type"] not in SKIP_ACTION_TYPES
 
 
-def outbound(actions):
+def outbound(actions: list[Action]) -> list[str]:
     """Where a rule's actions send mail or data, one plain line each ([] when nowhere)."""
-    out = []
+    out: list[str] = []
     for a in actions:
         if not sends(a):
             continue
@@ -117,7 +124,7 @@ def outbound(actions):
     return out
 
 
-def dest_key(actions):
+def dest_key(actions: list[Action]) -> str:
     """A short fingerprint of where the actions send (type and every address / URL); "" when nowhere. An OK to send
     is stored with it, so it stops counting once the destinations change."""
     dests = sorted(json.dumps([a["type"], a.get("to"), a.get("cc"), a.get("bcc"), a.get("url")]) for a in actions
@@ -125,18 +132,18 @@ def dest_key(actions):
     return hashlib.sha256("\n".join(dests).encode()).hexdigest()[:20] if dests else ""
 
 
-def _outbound_allowed(c):
+def _outbound_allowed(c: Any) -> dict[tuple[str, str], str | None]:
     """{(master rule, account): the dest_key the OK was given for (None for an OK given before keys were kept)}."""
     return {(m, a): k for m, a, k in c.execute(
         "SELECT master_rule_id, account_id, outbound_key FROM unified.rule_include WHERE outbound").fetchall()}
 
 
-def digest(rule, actions):
+def digest(rule: Rule, actions: list[Action]) -> str:
     body = {f: rule[f] for f in RULE_FIELDS}
     return hashlib.sha256(json.dumps([body, actions], sort_keys=True, default=str).encode()).hexdigest()[:20]
 
 
-def state():
+def state() -> dict[str, Any]:
     """Everything the Rules tab shows: master rules, accounts, per-cell status and which copies are ticked."""
     master = ACC.master()
     if not master:
@@ -153,11 +160,11 @@ def state():
                                                          (a["id"],)).fetchall()) for a in accounts}
         logs = c.execute("SELECT at, kind, account, msg FROM unified.log WHERE kind LIKE 'rules%%' "
                          "ORDER BY id DESC LIMIT 40").fetchall()
-    rules = []
+    rules: list[dict[str, Any]] = []
     for r in mrules.values():
         acts = master_actions(master["id"], r)
         h = digest(r, acts)
-        cells = {}
+        cells: dict[str, str] = {}
         key = dest_key(acts)
         for a in accounts:
             m = rmap.get((r["id"], a["id"]))
@@ -181,7 +188,7 @@ def state():
             "log": [{"at": a.isoformat(), "kind": k, "account": acc, "msg": m} for a, k, acc, m in logs]}
 
 
-def _current_dest_key(rule_id):
+def _current_dest_key(rule_id: str) -> str:
     master = ACC.master()
     if not master:
         raise PermissionError("master account not linked in Inbox Zero")
@@ -192,7 +199,7 @@ def _current_dest_key(rule_id):
     return dest_key(master_actions(master["id"], r))
 
 
-def set_include(d):
+def set_include(d: dict[str, Any]) -> dict[str, bool]:
     """Tick or untick a rule for an account. With "outbound", also allow (or stop allowing) its forward / send /
     reply / webhook actions to be copied there. An OK is stored for the destinations the rule has now; when the page
     sends the key of the destinations it showed ("destinations") and they have changed since, it is refused. An OK
@@ -227,7 +234,7 @@ def set_include(d):
     return {"ok": True}
 
 
-def _backup_rule(c, target_id, account_id, reason, edited_since=None):
+def _backup_rule(c: Any, target_id: str, account_id: str, reason: str, edited_since: str | None = None) -> None:
     """Save a target rule and its actions, every column as it is now, before it is overwritten. With edited_since (a
     master rule id), only when the rule was changed after its copy was last synced (Rule."updatedAt", which Inbox
     Zero keeps in UTC, against rule_map.synced_at). "updatedAt" is kept to the millisecond and Postgres rounds the
@@ -244,7 +251,8 @@ def _backup_rule(c, target_id, account_id, reason, edited_since=None):
               (reason, target_id, account_id, *((edited_since, account_id) if since else ())))
 
 
-def _write_rule(c, target_id, account_id, rule, actions, insert, lids, action_account=None):
+def _write_rule(c: Any, target_id: str, account_id: str, rule: Rule, actions: list[Action], insert: bool,
+                lids: dict[str, str | None], action_account: bool | None = None) -> None:
     """Write one copy. `lids` maps label names to this account's Gmail label ids, resolved by the caller beforehand:
     no Gmail call happens while the transaction is open. `action_account`: whether "Action" has "emailAccountId"
     (Inbox Zero v2.30+); None asks the database."""
@@ -274,17 +282,18 @@ def _write_rule(c, target_id, account_id, rule, actions, insert, lids, action_ac
                                  *[a[f] for f in ACTION_FIELDS]])
 
 
-def _setting(c, k):
+def _setting(c: Any, k: str) -> Any:
     row = c.execute("SELECT v FROM unified.settings WHERE k = %s", (k,)).fetchone()
     return row[0] if row else None
 
 
-def _put(c, k, v):
+def _put(c: Any, k: str, v: object) -> None:
     c.execute("INSERT INTO unified.settings (k, v) VALUES (%s, %s) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v",
               (k, str(v)))
 
 
-def _master_change(prev, prev_id, master, mapped, mrules):
+def _master_change(prev: str | None, prev_id: str | None, master: dict[str, Any], mapped: set[str],
+                   mrules: dict[str, Rule]) -> str | None:
     """Why the copies may belong to another master than the one linked now (None when they do not):
     another e-mail, the same e-mail under a new Inbox Zero account id (re-linked), or every master rule the copies
     were made from gone at once (rules reset or recreated)."""
@@ -298,7 +307,7 @@ def _master_change(prev, prev_id, master, mapped, mrules):
     return None
 
 
-def _auto_used(stored):
+def _auto_used(stored: object) -> int:
     """The automatic-delete count as stored in unified.settings (unset: 0). A value that is not a whole number of 0 or
     more counts as used up: the automatic sync then deletes nothing until Sync now resets it. (A negative count used to
     let it delete past AUTO_MAX_DELETES; one that was not a number failed every automatic run.)"""
@@ -306,7 +315,8 @@ def _auto_used(stored):
     return int(text) if text.isdecimal() and len(text) <= 9 else AUTO_MAX_DELETES
 
 
-def sync(apply=True, only_account=None, confirm=None, auto=False):
+def sync(apply: bool = True, only_account: str | None = None, confirm: Collection[str] | None = None,
+         auto: bool = False) -> dict[str, Any]:
     """Plan (apply=False) or run the sync. Returns {"ops", "applied", "masterChanged"}.
     confirm: the delete keys (op["key"]) the user saw and confirmed, plus "master-change" to accept a new master.
     auto: the background run. It may delete copies without confirmation only while the automatic runs together have
@@ -317,7 +327,7 @@ def sync(apply=True, only_account=None, confirm=None, auto=False):
         raise PermissionError("master account not linked in Inbox Zero")
     confirm = set(confirm or ())
     with LOCK:
-        ops = []
+        ops: list[dict[str, Any]] = []
         targets = [a for a in ACC.list() if not a["master"]]
         with db() as c:
             mrules = load_rules(c, master["id"])
@@ -331,7 +341,7 @@ def sync(apply=True, only_account=None, confirm=None, auto=False):
             used = _auto_used(_setting(c, AUTO_USED_KEY))
         why = _master_change(prev, prev_id, master, mapped, mrules)
         accounts = [a for a in targets if not only_account or a["id"] == only_account]
-        allow = {"keys": confirm, "budget": 0, "outbound": out_ok, "changed": why,
+        allow: dict[str, Any] = {"keys": confirm, "budget": 0, "outbound": out_ok, "changed": why,
                  "removals": not why or (not auto and "master-change" in confirm)}
         if auto and apply and allow["removals"]:
             left = max(0, AUTO_MAX_DELETES - used)
@@ -351,7 +361,7 @@ def sync(apply=True, only_account=None, confirm=None, auto=False):
                 ops.append({"op": "error", "account": acc["email"], "rule": "", "detail": str(e)[:300]})
                 log("rules-error", str(e)[:500], acc["email"])
         if apply:
-            put = []
+            put: list[tuple[str, object]] = []
             if allow["removals"]:   # remember whose rules these copies are, so a later change is noticed
                 if prev != master["email"].lower():
                     put.append((MASTER_KEY, master["email"].lower()))
@@ -377,19 +387,20 @@ def sync(apply=True, only_account=None, confirm=None, auto=False):
                 "masterChanged": {"from": prev, "to": master["email"], "detail": why} if why else None}
 
 
-def _adopted_backups(c, account_id):
+def _adopted_backups(c: Any, account_id: str) -> dict[str, tuple[int, Rule, list[Action]]]:
     """{rule id: (backup id, rule, actions)}: the newest backup saved when each rule was adopted."""
     return {rid: (bid, rule, actions) for bid, rid, rule, actions in c.execute(
         "SELECT DISTINCT ON (rule_id) id, rule_id, rule, actions FROM unified.rule_backup WHERE account_id = %s "
         "AND reason LIKE 'adopted%%' ORDER BY rule_id, id DESC", (account_id,)).fetchall()}
 
 
-def _clashes(trules, rule_id, name, system_type):
+def _clashes(trules: dict[str, Rule], rule_id: str, name: object, system_type: object) -> list[Rule]:
     return [t for t in trules.values() if t["id"] != rule_id and (t["name"] == name or (
         system_type and t["systemType"] == system_type))]
 
 
-def _restore(c, account_id, rule_id, rule, actions, exists, reason, action_account):
+def _restore(c: Any, account_id: str, rule_id: str, rule: Rule, actions: list[Action], exists: bool, reason: str,
+             action_account: bool) -> None:
     """Write a backed-up rule back, every copied column and its actions as they were. What is there now is saved
     first (when there is anything)."""
     if exists:
@@ -399,9 +410,14 @@ def _restore(c, account_id, rule_id, rule, actions, exists, reason, action_accou
                 insert=not exists, lids={}, action_account=action_account)
 
 
-def _sync_account(master, acc, mrules, incl, apply, allow=None):
+def _sync_account(master: dict[str, Any], acc: dict[str, Any], mrules: dict[str, Rule], incl: Included, apply: bool,
+                  allow: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     allow = allow or {"keys": set(), "budget": 0, "removals": True, "outbound": {}}
-    ops, writes, removals = [], [], []
+    ops: list[dict[str, Any]] = []
+    # (op, master rule id, target rule id, rule, actions, digest, adopted)
+    writes: list[tuple[str, str, str, Rule, list[Action], str, bool]] = []
+    # (op, master rule id, target rule id, its backup, why)
+    removals: list[tuple[str, str, str, tuple[int, Rule, list[Action]] | None, str]] = []
     with db() as c:  # read only
         trules = load_rules(c, acc["id"])
         rmap = {m: (t, h, bool(ad)) for m, t, h, ad in c.execute(
@@ -501,7 +517,7 @@ def _sync_account(master, acc, mrules, incl, apply, allow=None):
     if not apply or not (writes or removals):
         return ops
     # Gmail first, with no transaction open: label ids for every LABEL action about to be written (created if missing)
-    lids = {}
+    lids: dict[str, str | None] = {}
     for w in writes:
         for a in w[4]:
             if a["type"] == "LABEL" and a.get("label") and "labelId" not in a and a["label"] not in lids:
@@ -545,7 +561,7 @@ def _sync_account(master, acc, mrules, incl, apply, allow=None):
 KEEP_PREFIX = "kept: "   # a backup the user was told to restore by hand: never pruned
 
 
-def _prune_backups(c):
+def _prune_backups(c: Any) -> None:
     """Keep the newest 500 backups, and always every backup of a rule that is still mapped (it may be put back) and
     every backup the user was told to restore by hand (reason starts with KEEP_PREFIX)."""
     c.execute("DELETE FROM unified.rule_backup b WHERE b.id NOT IN (SELECT id FROM unified.rule_backup ORDER BY id DESC "
@@ -553,7 +569,7 @@ def _prune_backups(c):
               "m.target_rule_id = b.rule_id) AND b.reason NOT LIKE %s", (KEEP_PREFIX + "%",))
 
 
-def backups():
+def backups() -> dict[str, list[dict[str, Any]]]:
     """The saved rules, newest first, for the accounts this app may use (ACCOUNT_OWNERS). Sync only ever saves rules of
     the accounts it copies to, so a backup of the master's account is from before MASTER_EMAIL moved to it: shown
     too, so that account's own earlier rules can still be put back. The newest 200, and every kept backup however
@@ -569,7 +585,7 @@ def backups():
                          "rule": name, "reason": reason, "exists": bool(ex)} for i, at, a, _, reason, name, ex in rows]}
 
 
-def restore(d):
+def restore(d: dict[str, Any]) -> dict[str, Any]:
     """Put one backed-up rule back in its account, as it was when saved. What is there now is saved first; the rule
     is no longer managed by sync (its mapping and tick are removed), so the next sync does not overwrite it again."""
     bid = record_id(d.get("id"))

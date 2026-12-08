@@ -35,8 +35,8 @@ class Lint(unittest.TestCase):
         with open(os.path.join(ROOT, "pyproject.toml"), "rb") as f:
             conf = tomllib.load(f)["tool"]["mypy"]
         strict = {m for o in conf["overrides"] if o.get("disallow_untyped_defs") for m in o["module"]}
-        self.assertLessEqual({"access", "core", "izdb", "guard", "analytics", "cleanup", "collector", "aisort",
-                              "check_upstream", "inbox", "ai", "fakes"}, strict)
+        self.assertLessEqual({"access", "core", "izdb", "rulesync", "guard", "analytics", "cleanup", "collector",
+                              "aisort", "check_upstream", "inbox", "ai", "fakes"}, strict)
 
     @unittest.skipUnless(shutil.which("eslint"), "eslint not installed")
     def test_eslint_finds_nothing(self):
