@@ -657,8 +657,10 @@ def quarantine_action(d):
             if act == "delete":  # "all", ticked messages and one sender alike: every message's real sender is
                 # looked up, and protected, own and unknown ones stay in Quarantine
                 prot, own = protected_set(), own_set()
-                ok = [i for i in ids if who.get(i) and not own_address(who[i], own) and not is_protected(who[i], prot)]
-                left, ids, senders = len(ids) - len(ok), ok, {who[i] for i in ok}
+                known = {i: w for i in ids if (w := who.get(i))}
+                ok = [i for i in ids if i in known and not own_address(known[i], own)
+                      and not is_protected(known[i], prot)]
+                left, ids, senders = len(ids) - len(ok), ok, {known[i] for i in ok}
             acted: list = []
             stay = quarantine_archived(a["id"], ids) if act == "release" else set()
             if stay:   # Release returns to the inbox only what was in it: mail quarantined from the archive stays archived

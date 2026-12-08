@@ -27,10 +27,15 @@ def stop_automation(key: str) -> None:
                 c.execute("DELETE FROM unified.ai_sort WHERE addr = %s", (addr,))
 
 
-def _labels_for(action: str, lid: str | None) -> tuple[list[str | None], list[str]]:
-    """(add, remove) label ids that carry out a plan action on existing mail."""
-    plans: dict[str, tuple[list[str | None], list[str]]] = {
-        "keep": ([], []), "archive": ([], ["INBOX"]), "quarantine": ([lid], ["INBOX"]), "delete": (["TRASH"], [])}
+def _labels_for(action: str, lid: str | None) -> tuple[list[str], list[str]]:
+    """(add, remove) label ids that carry out a plan action on existing mail. `lid`: the Quarantine label's id, which
+    the caller always has for "quarantine" (label_id makes the label when it is missing)."""
+    if action == "quarantine":
+        if lid is None:
+            raise ValueError("quarantine needs the Quarantine label's id")
+        return [lid], ["INBOX"]
+    plans: dict[str, tuple[list[str], list[str]]] = {
+        "keep": ([], []), "archive": ([], ["INBOX"]), "delete": (["TRASH"], [])}
     return plans[action]
 
 

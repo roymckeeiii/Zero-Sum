@@ -469,6 +469,10 @@ def labels(account_id: str, fresh: bool = False) -> dict[str, str]:
     return m
 
 
+@overload
+def label_id(account_id: str, name: str, create: Literal[True] = True) -> str: ...
+@overload
+def label_id(account_id: str, name: str, create: bool) -> str | None: ...
 def label_id(account_id: str, name: str, create: bool = True) -> str | None:
     """Gmail label id for `name` in this account; creates the label when missing (nested names like A/B work)."""
     for lid, n in labels(account_id).items():

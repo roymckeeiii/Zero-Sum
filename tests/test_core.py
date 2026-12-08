@@ -100,6 +100,8 @@ class AiSort(unittest.TestCase):
         self.assertEqual(cleanup._labels_for("keep", "L"), ([], []))
         self.assertEqual(cleanup._labels_for("quarantine", "L"), (["L"], ["INBOX"]))
         self.assertEqual(cleanup._labels_for("delete", None), (["TRASH"], []))
+        with self.assertRaises(ValueError):   # never sends Gmail a null label id
+            cleanup._labels_for("quarantine", None)
 
     def test_classify_parses_kept_numbers(self):
         import ai
