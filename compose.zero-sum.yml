@@ -1,7 +1,8 @@
 # Zero Sum as an add-on to Inbox Zero's own docker-compose.yml. Inside the Inbox Zero checkout:
 #
 #   git clone https://github.com/roymckeeiii/zero-sum.git zero-sum
-#   cp zero-sum/.env.example .env.zero-sum          # fill in DATABASE_URL password, ADMIN_DATABASE_URL, ALLOWED_EMAILS, ...
+#   cp zero-sum/.env.example .env.zero-sum          # fill in DATABASE_URL password, ADMIN_DATABASE_URL, ALLOWED_EMAILS,
+#                                                   # CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD, ...
 #   docker compose -f docker-compose.yml -f zero-sum/compose.zero-sum.yml run --rm zero-sum python app.py init-db
 #   docker compose -f docker-compose.yml -f zero-sum/compose.zero-sum.yml up -d
 #

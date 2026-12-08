@@ -44,6 +44,26 @@ class EnvContract(unittest.TestCase):
                 self.assertRegex(example, rf"(?m)^#? ?{name}=", name)
 
 
+class SetupSteps(unittest.TestCase):
+    """The set-up steps (README Quick start and Install, the compose file's header) name every required variable the
+    user has to fill in: without CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD the `up -d` they end with refuses to start.
+    The secrets shared with Inbox Zero come from its own env file, so they are not the user's to fill in."""
+    SHARED = {"EMAIL_ENCRYPT_SECRET", "EMAIL_ENCRYPT_SALT", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"}
+
+    def section(self, heading):
+        text = read("README.md")
+        return text.split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+    def test_each_set_up_step_names_the_variables_to_fill_in(self):
+        need = {n for n, kind in contract().items() if kind == "required"} - self.SHARED
+        self.assertIn("CF_ACCESS_AUD", need)
+        compose = "\n".join(ln for ln in read("compose.zero-sum.yml").splitlines() if ln.startswith("#"))
+        for where, text in (("Quick start", self.section("Quick start")), ("Install", self.section("Install (Docker Compose)")),
+                            ("compose.zero-sum.yml", compose)):
+            for name in sorted(need):
+                self.assertIn(name, text, f"{where} does not name {name}")
+
+
 class Quadlet(unittest.TestCase):
     def test_it_is_hardened_local_only_and_health_checked_deeply(self):
         unit = read("deploy", "zero-sum.container.in")

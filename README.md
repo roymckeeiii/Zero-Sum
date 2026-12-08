@@ -138,13 +138,14 @@ gives you one place to see and clean all of them.
 
 ## Quick start
 
-You need a self-hosted Inbox Zero with your Google accounts connected and an authenticating reverse proxy (Cloudflare
-Access, oauth2-proxy, ...). Then, inside the Inbox Zero checkout:
+You need a self-hosted Inbox Zero with your Google accounts connected, behind Cloudflare Access (other authenticating
+proxies: see [Requirements](#requirements)). Then, inside the Inbox Zero checkout:
 
 ```sh
 git clone https://github.com/roymckeeiii/zero-sum.git zero-sum
-cp zero-sum/.env.example .env.zero-sum      # set ALLOWED_EMAILS, a database password, ...
-                                            # and OPENROUTER_API_KEY to turn on the AI features
+cp zero-sum/.env.example .env.zero-sum      # set DATABASE_URL's password, ADMIN_DATABASE_URL, ALLOWED_EMAILS,
+                                            # CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD (it will not start without
+                                            # them), and OPENROUTER_API_KEY to turn on the AI features
 docker compose -f docker-compose.yml -f zero-sum/compose.zero-sum.yml run --rm zero-sum python app.py init-db
 docker compose -f docker-compose.yml -f zero-sum/compose.zero-sum.yml up -d
 ```
@@ -350,8 +351,9 @@ Inside your Inbox Zero checkout:
 git clone https://github.com/roymckeeiii/zero-sum.git zero-sum
 cp zero-sum/.env.example .env.zero-sum
 # edit .env.zero-sum: DATABASE_URL (pick a password for the iz_unified role), ADMIN_DATABASE_URL (Inbox Zero's database
-# owner, e.g. postgresql://postgres:<pw>@db:5432/inboxzero), ALLOWED_EMAILS, MASTER_EMAIL, INBOX_ZERO_URL,
-# and OPENROUTER_API_KEY (or another OpenAI-compatible API) for the AI features
+# owner, e.g. postgresql://postgres:<pw>@db:5432/inboxzero), ALLOWED_EMAILS, CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD
+# (see Requirements), MASTER_EMAIL, INBOX_ZERO_URL, and OPENROUTER_API_KEY (or another OpenAI-compatible API) for the
+# AI features
 
 docker compose -f docker-compose.yml -f zero-sum/compose.zero-sum.yml run --rm zero-sum python app.py init-db
 docker compose -f docker-compose.yml -f zero-sum/compose.zero-sum.yml up -d
