@@ -6,7 +6,7 @@ import email.utils, os, re, threading, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import ACC, db, gmail, gmail_list, header, log, set_setting, setting
+from core import ACC, db, gmail, gmail_list, header, log, pg_text, set_setting, setting
 
 BACKFILL_DAYS = int(os.environ.get("BACKFILL_DAYS", "0"))  # 0 = back to the account's first email: old mail matters
 BACKFILL_STEP = int(os.environ.get("BACKFILL_STEP", "2000"))
@@ -46,13 +46,14 @@ def _store(acc_id: str, ids: list[str], refill: bool = False) -> int:
                 return None
             return e  # quota, 5xx, timeout: not "gone". Reported below so the collector does not move past it.
         hs = m.get("payload", {}).get("headers", [])
-        name, addr = email.utils.parseaddr(header(hs, "from"))
+        name, addr = email.utils.parseaddr(pg_text(header(hs, "from")))
         addr = (addr or "unknown").lower()
         lab = m.get("labelIds", [])
         return (acc_id, m["id"], m["threadId"], int(m.get("internalDate", 0)) / 1000, addr, name or None,
-                addr.rsplit("@", 1)[-1], "UNREAD" in lab, "INBOX" in lab and "TRASH" not in lab and "SPAM" not in lab, parse_unsub(header(hs, "list-unsubscribe")),
-                "one-click" in header(hs, "list-unsubscribe-post").lower(), header(hs, "subject")[:300],
-                (m.get("snippet") or "")[:300])
+                addr.rsplit("@", 1)[-1], "UNREAD" in lab, "INBOX" in lab and "TRASH" not in lab and "SPAM" not in lab,
+                parse_unsub(pg_text(header(hs, "list-unsubscribe"))),
+                "one-click" in header(hs, "list-unsubscribe-post").lower(), pg_text(header(hs, "subject"), 300),
+                pg_text(m.get("snippet"), 300))
     got = [r for r in CPOOL.map(fetch, todo) if r]
     rows, failed = [r for r in got if isinstance(r, tuple)], [r for r in got if not isinstance(r, tuple)]
     with db() as c:

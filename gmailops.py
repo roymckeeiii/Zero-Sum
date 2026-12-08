@@ -6,7 +6,7 @@ import contextlib, email.utils, os, re, threading, time, traceback, urllib.error
 from concurrent.futures import ThreadPoolExecutor
 
 from collector import CPOOL, SKIP, _store, qs
-from core import ACC, POOL, db, gmail, gmail_list, gmail_spare, header, label_id, log, record_id
+from core import ACC, POOL, db, gmail, gmail_list, gmail_spare, header, label_id, log, pg_text, record_id
 from guard import (frm, guard_sender, is_protected, own_address, own_set, protected_set, removes_mail, sender_addr,
                    sender_matches, SENDER_KEY)
 from inbox import meta
@@ -59,7 +59,7 @@ def senders_of(acc_id, ids, budget=None):
     def read(mid):
         try:
             m = gmail(acc_id, f"/messages/{mid}?format=metadata&metadataHeaders=From")
-            return email.utils.parseaddr(header(m.get("payload", {}).get("headers", []), "from"))[1].lower() or None
+            return email.utils.parseaddr(pg_text(header(m.get("payload", {}).get("headers", []), "from")))[1].lower() or None
         except Exception as e:  # noqa: BLE001
             return _FAILED if _passing(e) else None
     todo = [i for i in ids if i not in who]

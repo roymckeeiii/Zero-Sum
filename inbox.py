@@ -229,15 +229,19 @@ def messages(q: dict[str, list[str]]) -> dict[str, Any]:
 
 
 def body_of(payload: dict[str, Any]) -> tuple[str, str]:
+    """("html" | "text", body) of a message: its first text/html part, else its first text/plain part. Walked with a
+    stack, not recursion (a deeply nested message cannot blow it); a part that is not base64 reads as empty."""
     found: dict[str, str] = {}
-
-    def walk(p: dict[str, Any]) -> None:
+    todo = [payload]
+    while todo:
+        p = todo.pop()
         mt, data = p.get("mimeType", ""), p.get("body", {}).get("data")
         if data and mt in ("text/html", "text/plain") and mt not in found:
-            found[mt] = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
-        for c in p.get("parts", []) or []:
-            walk(c)
-    walk(payload)
+            try:
+                found[mt] = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+            except (binascii.Error, ValueError):
+                found[mt] = ""
+        todo.extend(reversed(p.get("parts", []) or []))   # reversed: the first part is read first, as before
     if "text/html" in found:
         return "html", found["text/html"]
     return "text", found.get("text/plain", "")
