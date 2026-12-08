@@ -298,6 +298,14 @@ def _master_change(prev, prev_id, master, mapped, mrules):
     return None
 
 
+def _auto_used(stored):
+    """The automatic-delete count as stored in unified.settings (unset: 0). A value that is not a whole number of 0 or
+    more counts as used up: the automatic sync then deletes nothing until Sync now resets it. (A negative count used to
+    let it delete past AUTO_MAX_DELETES; one that was not a number failed every automatic run.)"""
+    text = str(stored or "0").strip()
+    return int(text) if text.isdecimal() and len(text) <= 9 else AUTO_MAX_DELETES
+
+
 def sync(apply=True, only_account=None, confirm=None, auto=False):
     """Plan (apply=False) or run the sync. Returns {"ops", "applied", "masterChanged"}.
     confirm: the delete keys (op["key"]) the user saw and confirmed, plus "master-change" to accept a new master.
@@ -320,7 +328,7 @@ def sync(apply=True, only_account=None, confirm=None, auto=False):
             mapped = {m for m, in c.execute("SELECT DISTINCT master_rule_id FROM unified.rule_map WHERE account_id = "
                                             "ANY(%s)", ([a["id"] for a in targets],)).fetchall()}
             prev, prev_id = _setting(c, MASTER_KEY), _setting(c, MASTER_ID_KEY)
-            used = int(_setting(c, AUTO_USED_KEY) or 0)
+            used = _auto_used(_setting(c, AUTO_USED_KEY))
         why = _master_change(prev, prev_id, master, mapped, mrules)
         accounts = [a for a in targets if not only_account or a["id"] == only_account]
         allow = {"keys": confirm, "budget": 0, "outbound": out_ok, "changed": why,
