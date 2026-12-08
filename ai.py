@@ -12,7 +12,7 @@ from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import ACC, POOL, db, gmail, gmail_list, header, set_setting, setting
+from core import ACC, POOL, db, gmail, gmail_list, header, pg_text, set_setting, setting
 from guard import frm, is_protected, protected_set, sender_addr, subject_has
 
 KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
@@ -61,7 +61,7 @@ def _subjects(addr: str, per_account: int = 60) -> tuple[list[tuple[str, int]], 
             out: list[str] = []
             for m in gmail_list(a["id"], f"/messages?q={q}", "messages", per_account):
                 d = gmail(a["id"], f"/messages/{m['id']}?format=metadata&metadataHeaders=Subject")
-                out.append(header(d.get("payload", {}).get("headers", []), "subject"))
+                out.append(pg_text(header(d.get("payload", {}).get("headers", []), "subject")))
             return out
         except Exception:  # noqa: BLE001 - one account failing should not stop the suggestion
             return []
@@ -80,7 +80,7 @@ def suggest(d: dict[str, Any]) -> dict[str, Any]:
     ans = _ask((PROMPT, data(f"Sender: {addr}", "Subjects:", *(f"{n} x {s}" for s, n in subjects))), 300)
     action = ans.get("action") if isinstance(ans.get("action"), str) and ans.get("action") in ACTIONS else "quarantine"
     words = _clean_words(_word_list(ans.get("keep_words"))) if action not in ("keep", "protect") else []
-    reason = re.sub(r"\s+", " ", str(ans.get("reason") or ""))[:300]
+    reason = re.sub(r"\s+", " ", pg_text(ans.get("reason")))[:300]
     kept = [{"subject": s, "count": n, "kept": subject_has(words, s)} for s, n in subjects]
     return {"addr": addr, "action": action, "keep_words": words, "reason": reason, "model": MODEL,
             "sampled": sampled, "subjects": kept}
@@ -131,7 +131,7 @@ def _claim(total: int) -> bool:
 def clean_rule(rule: object) -> str:
     """A plain-English keep rule as stored and sent: white space collapsed and trimmed, at most 400 characters. A rule
     of only white space comes out empty, which every caller treats as no rule."""
-    return re.sub(r"\s+", " ", str(rule or "")).strip()[:400]
+    return re.sub(r"\s+", " ", pg_text(rule)).strip()[:400]   # pg_text: stored in Postgres (text, jsonb)
 
 
 def _word_list(ws: object) -> list[object]:
@@ -231,14 +231,14 @@ def make_plan(addr: str) -> dict[str, Any]:
     for g in [g for g in raw if isinstance(g, dict)][:4] if isinstance(raw, list) else []:
         words = _clean_words(_word_list(g.get("words")))
         if words and isinstance(g.get("action"), str) and g["action"] in GROUP_ACTIONS:
-            groups.append({"label": re.sub(r"\s+", " ", str(g.get("label") or ""))[:40], "words": words, "action": g["action"]})
+            groups.append({"label": re.sub(r"\s+", " ", pg_text(g.get("label")))[:40], "words": words, "action": g["action"]})
     default = ans.get("default") if isinstance(ans.get("default"), str) and ans["default"] in GROUP_ACTIONS else "quarantine"
     mode = "ai" if ans.get("mode") == "ai" else "words"
     rule = clean_rule(ans.get("keep_rule") if isinstance(ans.get("keep_rule"), str) else "")   # not str() of a list
     if mode == "ai" and not rule:
         mode = "words"
     return {"addr": addr, "mode": mode, "keep_rule": rule, "groups": groups, "default": default, "model": MODEL, "sampled": sampled,
-            "reason": re.sub(r"\s+", " ", str(ans.get("reason") or ""))[:300],
+            "reason": re.sub(r"\s+", " ", pg_text(ans.get("reason")))[:300],
             "subjects": [{"subject": s, "count": n} for s, n in subjects]}
 
 

@@ -192,6 +192,18 @@ class Answers(unittest.TestCase):
         plan = ai.make_plan("deals@shop.com")
         self.assertEqual((plan["mode"], plan["keep_rule"]), ("words", ""))
 
+    def test_a_plan_is_text_postgres_jsonb_accepts(self):
+        # jsonb refuses \u0000 and lone surrogates: the plan could never be saved, and the background analyst would
+        # pick the same sender (and spend an AI call on it) every run
+        self.bodies[:] = [self.answer('{"mode": "ai", "keep_rule": "keep \\u0000orders\\ud800", "default": "delete", '
+                                      '"reason": "r\\u0000", "groups": [{"label": "L\\u0000", "words": ["w"], "action": "keep"}]}')]
+        plan = ai.make_plan("deals@shop.com")
+        saved = json.dumps(plan)
+        self.assertNotIn("\\u0000", saved)
+        self.assertNotRegex(saved, r"\\ud[89ab]")
+        self.assertEqual(plan["keep_rule"], "keep orders\ufffd")
+        self.assertEqual(ai.clean_rule("a\x00b"), "ab")
+
     def test_a_verdict_number_that_is_not_a_plain_digit_is_refused_cleanly(self):
         self.bodies[:] = [self.answer('{"keep": ["\u00b2"], "drop": []}')]
         with self.assertRaises(ValueError) as e:

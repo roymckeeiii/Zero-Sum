@@ -459,7 +459,7 @@ def label_id(account_id, name, create=True):
     return d["id"]
 
 
-def pg_text(value, limit=None):
+def pg_text(value: object, limit: int | None = None) -> str:
     """Text from a message (a header, the preview) as Postgres can store it: NUL removed (a text column cannot hold
     one) and lone surrogates replaced (not encodable as UTF-8), cut to `limit` characters. Either failed the whole
     INSERT, and a batch that fails on every run stops the collector there for good."""
