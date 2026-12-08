@@ -29,14 +29,36 @@ class Lint(unittest.TestCase):
         r = run(["mypy", "--python-executable", sys.executable], timeout=600)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    STRICT = ("disallow_untyped_defs", "disallow_incomplete_defs", "disallow_any_generics", "warn_return_any")
+
     def test_strict_modules_stay_strict(self):
-        # the modules checked with every function annotated; one may be added, none dropped
+        # the modules checked with every function annotated; one may be added, none dropped. A module counts only when
+        # it is in `files` (or it is not checked at all) and every strict option is on for it once overrides apply.
         import tomllib
         with open(os.path.join(ROOT, "pyproject.toml"), "rb") as f:
             conf = tomllib.load(f)["tool"]["mypy"]
-        strict = {m for o in conf["overrides"] if o.get("disallow_untyped_defs") for m in o["module"]}
+        checked = {os.path.splitext(os.path.basename(p))[0] for p in conf["files"]}
+
+        def effective(module, option):
+            value = conf.get(option, False)
+            for o in conf.get("overrides", []):
+                if module in o["module"] and option in o:
+                    value = o[option]
+            return value
+
+        strict = {m for m in checked if all(effective(m, opt) is True for opt in self.STRICT)}
         self.assertLessEqual({"access", "actions", "app", "core", "gmailops", "izdb", "rulesync", "guard", "analytics",
                               "cleanup", "collector", "aisort", "check_upstream", "inbox", "ai", "fakes"}, strict)
+
+    def test_strict_options_are_set_once_for_every_checked_file(self):
+        # set in [tool.mypy] itself, so a file added to `files` is strict without a second module list to keep in step,
+        # and no override turns one of them off again
+        import tomllib
+        with open(os.path.join(ROOT, "pyproject.toml"), "rb") as f:
+            conf = tomllib.load(f)["tool"]["mypy"]
+        self.assertEqual({opt: conf.get(opt) for opt in self.STRICT}, {opt: True for opt in self.STRICT})
+        relaxed = [(o["module"], opt) for o in conf.get("overrides", []) for opt in self.STRICT if opt in o]
+        self.assertEqual(relaxed, [])
 
     def test_test_files_close_what_they_open_and_run_whole_on_their_own(self):
         # open(...).read() leaves the file to the garbage collector (a ResourceWarning per file), and a

@@ -27,27 +27,23 @@ ignore = [
 ]
 
 [tool.mypy]
-# The base settings for every file below; the override after it makes all of them strict. Of tests/, only the shared
-# fakes are checked (the test modules monkeypatch too much).
+# Strict for every file below: every function annotated, no bare generics. Each module was made strict on its own
+# before the options moved here (the shared plumbing, the web server, the sender and Quarantine actions, bulk Gmail
+# changes and undo, rule sync, the sign-in check, the Inbox Zero schema contract, the sender guard, the collector,
+# analytics, the cleanup facade, the AI provider calls and AI sort, the upstream check, the merged inbox and the test
+# fakes), so a file added to the list is strict too. Of tests/, only the shared fakes are checked (the test modules
+# monkeypatch too much).
 python_version = "3.12"
 files = ["access.py", "actions.py", "ai.py", "aisort.py", "analytics.py", "app.py", "cleanup.py", "collector.py",
          "core.py", "gmailops.py", "guard.py", "inbox.py", "izdb.py", "rulesync.py", "tools/check_upstream.py",
          "tests/fakes.py"]
 check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_any_generics = true
+warn_return_any = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 strict_equality = true
 cache_dir = "/dev/null"
 ignore_missing_imports = true
-
-# Stricter, and now for every file above: every function annotated, no bare generics. Each module was added on its own
-# (the shared plumbing, the web server, the sender and Quarantine actions, bulk Gmail changes and undo, rule sync, the
-# sign-in check, the Inbox Zero schema contract, the sender guard, the collector, analytics, the cleanup facade, the AI
-# provider calls and AI sort, the upstream check, the merged inbox and the test fakes).
-[[tool.mypy.overrides]]
-module = ["access", "actions", "app", "core", "gmailops", "izdb", "rulesync", "guard", "analytics", "cleanup",
-          "collector", "aisort", "check_upstream", "inbox", "ai", "fakes"]
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-disallow_any_generics = true
-warn_return_any = true
