@@ -124,6 +124,16 @@ class Quadlet(unittest.TestCase):
         self.assertRegex(unit, r"\nHealthCmd=.*healthz\?deep=1")
         self.assertNotRegex(unit, r"(?m)^(Environment=|.*PASSWORD|.*SECRET=)")   # no values in the unit, only the env file
 
+    def test_the_port_the_definitions_publish_is_the_one_the_docs_say_to_keep(self):
+        # compose and the quadlet publish container port 8080 and the quadlet's health check asks 8080, so a PORT
+        # set to anything else in the env file leaves the app unreachable and "unhealthy": the docs must say so
+        self.assertIn(":8080", read("compose.zero-sum.yml"))
+        self.assertIn(":8080", read("deploy", "zero-sum.container.in"))
+        row = next(ln for ln in read("README.md").splitlines() if ln.startswith("| `PORT` |"))
+        self.assertIn("leave it at 8080", row)
+        line = next(ln for ln in read("deploy", "env.contract").splitlines() if ln.startswith("PORT "))
+        self.assertIn("leave it at 8080", line)
+
     def test_the_image_runs_unprivileged_and_ships_the_split_modules(self):
         cf = read("Containerfile")
         self.assertIn("USER 65534:65534", cf)

@@ -390,7 +390,7 @@ All settings are environment variables; see [`.env.example`](.env.example).
 | `MASTER_EMAIL` | empty (rule sync off) | account whose rules are copied to the others |
 | `INBOX_ZERO_URL` | empty | your Inbox Zero address, for links |
 | `ADMIN_DATABASE_URL` | | only for `init-db` |
-| `PORT` | `8080` | inside the container |
+| `PORT` | `8080` | the port the app listens on inside the container. The compose file and the quadlet publish 8080 and health-check it there, so leave it at 8080 unless you change those too |
 | `COLLECT_EVERY_MIN`, `RULES_EVERY_MIN` | `15`, `10` | background jobs, in minutes (1 to 1440; anything else stops the app at start, as does a `PORT` outside 1 to 65535 or a `GMAIL_UNITS_PER_SEC` outside 0.01 to 10000) |
 | `RULES_AUTO_MAX_DELETES` | `3` | most rule copies the automatic sync deletes between two "Sync now" (counted across runs); the rest wait for "Sync now" (0 to 1000) |
 | `BACKFILL_DAYS`, `BACKFILL_STEP` | `0` (all history), `2000` | how far back the collector reads (days; 0 = to the account's first email), and how much per run per account (0 to 36500; 1 to 100000) |
