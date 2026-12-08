@@ -2,14 +2,14 @@
 date, read/inbox state, List-Unsubscribe, subject, preview) in unified.msg: new mail since the last run, a back-fill
 of the whole history (or the last BACKFILL_DAYS) a batch at a time, and a refresh of read/inbox state for the last
 30 days. Sent mail, drafts and chats are skipped."""
-import email.utils, os, re, threading, time, urllib.parse
+import email.utils, re, threading, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import ACC, db, gmail, gmail_list, header, log, pg_text, set_setting, setting
+from core import ACC, db, env_number, gmail, gmail_list, header, log, pg_text, set_setting, setting
 
-BACKFILL_DAYS = int(os.environ.get("BACKFILL_DAYS", "0"))  # 0 = back to the account's first email: old mail matters
-BACKFILL_STEP = int(os.environ.get("BACKFILL_STEP", "2000"))
+BACKFILL_DAYS = env_number("BACKFILL_DAYS", 0, 0, 36500)  # 0 = back to the account's first email: old mail matters
+BACKFILL_STEP = env_number("BACKFILL_STEP", 2000, 1, 100000)
 SKIP = "-in:sent -in:drafts -in:chats"
 NEW_MAIL_MAX = 100000  # new-mail pass: bounded by its `after:` date, not by a count
 CPOOL = ThreadPoolExecutor(max_workers=8)

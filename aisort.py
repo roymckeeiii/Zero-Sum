@@ -1,7 +1,7 @@
 """AI sort: a sender's mail judged email by email against a plain-English rule (ai.classify), for the existing mail in
 a background pass and for new mail every collector run. One pass per sender; a pass stopped by a restart, the daily
 AI limit or a busy provider is picked up again (resume_ai_sorts). State lives in unified.ai_sort."""
-import hashlib, os, re, threading, urllib.error
+import hashlib, re, threading, urllib.error
 from collections.abc import Collection
 from typing import Any
 
@@ -9,7 +9,7 @@ import psycopg
 
 import ai
 from collector import SKIP, qs
-from core import ACC, db, gmail_list, label_id, log
+from core import ACC, db, env_number, gmail_list, label_id, log
 from gmailops import (ARCHIVED_PART, INBOX_PART, MAX_BULK, QUARANTINE, _ACTION, _batch, part_note, sender_recent,
                       senders_of)
 from guard import frm, is_protected, own_address, sender_addr, sender_matches
@@ -166,7 +166,7 @@ def _ai_sort_existing(addr: str, rule: str, action: str, token: object | None = 
                 del _SORT_RUNS[addr]
 
 
-SORT_RETRIES = int(os.environ.get("AI_SORT_RETRIES", "5"))  # tries after a busy AI provider or Gmail, per pass
+SORT_RETRIES = env_number("AI_SORT_RETRIES", 5, 0, 100)  # tries after a busy AI provider or Gmail, per pass
 
 
 def transient(e: BaseException) -> bool:

@@ -22,7 +22,8 @@ POOL = ThreadPoolExecutor(max_workers=24)
 def env_number(name, default, low, high, kind=int):
     """A number setting from the environment (unset or empty: `default`), from `low` to `high`. Anything else (not a
     number, NaN, infinity, out of range) stops the app at start with a sentence naming the setting: a zero or negative
-    interval ran a job in a tight loop, and a zero Gmail rate divided by zero on every call."""
+    interval ran a job in a tight loop, a zero Gmail rate divided by zero on every call, and a SENDER_WAIT of -1 made
+    a busy sender's action wait forever. Every number setting is read through here."""
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
@@ -53,7 +54,7 @@ class _Pool:
     PING_AFTER, WAIT = 30.0, 10.0
 
     def __init__(self, size=None):
-        self.size = max(1, int(os.environ.get("DB_POOL_SIZE", "10") if size is None else size))
+        self.size = env_number("DB_POOL_SIZE", 10, 1, 1000) if size is None else max(1, int(size))
         self.lock, self.idle, self.busy = threading.Lock(), [], 0
         self.free = threading.Condition(self.lock)
         self.local = threading.local()   # .depth: connections this thread holds right now

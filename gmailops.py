@@ -6,15 +6,15 @@ import contextlib, email.utils, os, re, threading, time, traceback, urllib.error
 from concurrent.futures import ThreadPoolExecutor
 
 from collector import CPOOL, SKIP, _store, qs
-from core import ACC, POOL, db, gmail, gmail_list, gmail_spare, header, label_id, log, pg_text, record_id
+from core import ACC, POOL, db, env_number, gmail, gmail_list, gmail_spare, header, label_id, log, pg_text, record_id
 from guard import (frm, guard_sender, is_protected, own_address, own_set, protected_set, removes_mail, sender_addr,
                    sender_matches, SENDER_KEY)
 from inbox import meta
 
-MAX_BULK = int(os.environ.get("MAX_BULK", "200000"))  # most messages one bulk action touches per account
+MAX_BULK = env_number("MAX_BULK", 200000, 1, 10000000)  # most messages one bulk action touches per account
 # Most restored messages one undo reads back from Gmail (one metadata read each, 5 quota units), after the undo has
 # answered and only while nothing else uses the account's quota. Past it, the local flag stays as the undo set it.
-UNDO_REFRESH = int(os.environ.get("UNDO_REFRESH", "500"))
+UNDO_REFRESH = env_number("UNDO_REFRESH", 500, 0, 100000)
 UNDO_STEP = 20   # read back this many at a time, checking for spare quota before each step
 
 
@@ -124,7 +124,7 @@ _filter_locks_guard = threading.Lock()
 # How long an action waits for another action on the same sender (one holding its lock can take a minute and more on
 # a big sender) before it gives up on that sender and says so, instead of holding a request slot with no limit and
 # running long after its page has stopped waiting.
-SENDER_WAIT = float(os.environ.get("SENDER_WAIT", "30"))
+SENDER_WAIT = env_number("SENDER_WAIT", 30.0, 0.0, 3600.0, float)
 BUSY_NOTE = "another action on this sender is still running: try again when it has finished"
 
 
@@ -603,7 +603,7 @@ def held_note():
 # left when its turn comes (what one does not use goes to the next), so one account cannot starve the others.
 # Background work (AI sort) has no limit.
 # DEFAULT - Roy may change: 300 (about 30 s)
-BULK_LOOKUPS = int(os.environ.get("BULK_LOOKUPS", "300"))
+BULK_LOOKUPS = env_number("BULK_LOOKUPS", 300, 0, 100000)
 
 
 def lookups_start(n=None):

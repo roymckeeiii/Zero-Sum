@@ -2,12 +2,12 @@
 has mail from the sender, mirroring Inbox Zero's Newsletter status, a Gmail filter for future mail and a label change
 on existing mail), protection, the Quarantine tab, word plans and their preview. Unsubscribing uses RFC 8058 one-click
 POST when the sender supports it; other links are returned for the user to open, since this app never sends email."""
-import http.client, ipaddress, os, re, socket, ssl, threading, urllib.parse
+import http.client, ipaddress, re, socket, ssl, threading, urllib.parse
 
 import ai
 from aisort import start_ai_sort, stop_automation
 from collector import BACKFILL_DAYS, collect_status, qs
-from core import ACC, POOL, db, gmail, gmail_list, label_id, log, new_id
+from core import ACC, POOL, db, env_number, gmail, gmail_list, label_id, log, new_id
 from gmailops import (ARCHIVE_FILTER, AUTOMATION_KINDS, BUSY_NOTE, FOREIGN_NOTE, MAX_BULK, NEVER_SPAM_FILTER, QUARANTINE,
                       STAR_FILTER, TRASH_FILTER, _ACTION, SenderBusy, _batch, _filter, _modify_existing, _sender_lock,
                       bulk_query, foreign_filters, held_note, held_start, inbox_parts, lookup_budget, lookups_account,
@@ -80,7 +80,7 @@ def _newsletter(c, acc_id, addr, status):
 
 # DEFAULT - Roy may change: tries before a pending protection is given up on (shown as "gave up" on the Cleanup tab;
 # protecting the sender again starts over). Retries back off: 15 min, then 30, 60, ... up to 16 h apart.
-PROTECT_TRIES = int(os.environ.get("PROTECT_TRIES", "8"))
+PROTECT_TRIES = env_number("PROTECT_TRIES", 8, 0, 100)
 _BULK_LOCK = threading.Lock()
 _BULK: dict = {}   # (key, account id) -> how many running protects in this process own it
 
@@ -327,7 +327,7 @@ def _one_click(url):
         return False
 
 
-SHOW = int(os.environ.get("QUARANTINE_SHOW", "600"))  # messages per account listed with details on the Quarantine tab
+SHOW = env_number("QUARANTINE_SHOW", 600, 0, 10000)  # messages per account listed with details on the Quarantine tab
 # actions that remove mail from view: refused for protected senders
 DESTRUCTIVE = {"unsubscribe", "unsub_archive", "unsub_quarantine", "unsub_delete", "autoarchive", "archive",
                "quarantine", "delete", "block", "spam"}
@@ -765,10 +765,10 @@ def plan_steps(groups, default):
     return steps
 
 
-PREVIEW_MAX = int(os.environ.get("PREVIEW_MAX", "20000"))  # a preview counts up to this many per account and step
+PREVIEW_MAX = env_number("PREVIEW_MAX", 20000, 1, 1000000)  # a preview counts up to this many per account and step
 # Most message senders one preview reads from Gmail (one messages.get each) for mail the local history does not have
 # yet; the rest is reported as "up to". DEFAULT - Roy may change: 100 (about 10 s of one account's quota)
-PREVIEW_LOOKUPS = int(os.environ.get("PREVIEW_LOOKUPS", "100"))
+PREVIEW_LOOKUPS = env_number("PREVIEW_LOOKUPS", 100, 0, 10000)
 
 
 def preview(d):

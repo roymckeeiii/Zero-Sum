@@ -390,21 +390,24 @@ All settings are environment variables; see [`.env.example`](.env.example).
 | `ADMIN_DATABASE_URL` | | only for `init-db` |
 | `PORT` | `8080` | inside the container |
 | `COLLECT_EVERY_MIN`, `RULES_EVERY_MIN` | `15`, `10` | background jobs, in minutes (1 to 1440; anything else stops the app at start, as does a `PORT` outside 1 to 65535 or a `GMAIL_UNITS_PER_SEC` outside 0.01 to 10000) |
-| `RULES_AUTO_MAX_DELETES` | `3` | most rule copies the automatic sync deletes between two "Sync now" (counted across runs); the rest wait for "Sync now" |
-| `BACKFILL_DAYS`, `BACKFILL_STEP` | `0` (all history), `2000` | how far back the collector reads (days; 0 = to the account's first email), and how much per run per account |
-| `MAX_BULK` | `200000` | most emails one bulk action touches per account |
-| `PREVIEW_MAX`, `PREVIEW_LOOKUPS` | `20000`, `100` | the confirm dialog's count: most emails it counts per account and step (shown as "or more" beyond), and most senders it reads from Gmail for mail not collected yet (the rest shown as "up to") |
-| `BULK_LOOKUPS` | `300` | most message senders one bulk action reads from Gmail per request (mail not collected yet), split evenly over the accounts; the rest is left for "run it again" |
-| `PROTECT_TRIES` | `8` | tries to finish the Gmail side of a protection that failed or was interrupted (15 minutes apart, then doubling up to 16 hours); after that the Cleanup tab shows it as "gave up" until the sender is protected again |
-| `UNDO_REFRESH` | `500` | most restored messages one undo reads back from Gmail (in the background, about 50 seconds of quota at the default `GMAIL_UNITS_PER_SEC`, used only while nothing else needs it); the rest stay marked as in the inbox |
-| `SENDER_WAIT` | `30` | seconds an action waits for another action on the same sender (two tabs, Block then Auto-archive) before it skips that sender and says it is busy |
-| `DB_POOL_SIZE` | `10` | Postgres connections Zero Sum keeps open and reuses (the database and its `max_connections` are shared with Inbox Zero). While that many are in use, a new caller waits for one (up to 10 seconds, then it is served anyway); a connection that broke (Postgres restarted) is dropped and replaced |
+| `RULES_AUTO_MAX_DELETES` | `3` | most rule copies the automatic sync deletes between two "Sync now" (counted across runs); the rest wait for "Sync now" (0 to 1000) |
+| `BACKFILL_DAYS`, `BACKFILL_STEP` | `0` (all history), `2000` | how far back the collector reads (days; 0 = to the account's first email), and how much per run per account (0 to 36500; 1 to 100000) |
+| `MAX_BULK` | `200000` | most emails one bulk action touches per account (1 to 10000000) |
+| `PREVIEW_MAX`, `PREVIEW_LOOKUPS` | `20000`, `100` | the confirm dialog's count: most emails it counts per account and step (shown as "or more" beyond), and most senders it reads from Gmail for mail not collected yet (the rest shown as "up to"); 1 to 1000000 and 0 to 10000 |
+| `BULK_LOOKUPS` | `300` | most message senders one bulk action reads from Gmail per request (mail not collected yet), split evenly over the accounts; the rest is left for "run it again" (0 to 100000) |
+| `PROTECT_TRIES` | `8` | tries to finish the Gmail side of a protection that failed or was interrupted (15 minutes apart, then doubling up to 16 hours); after that the Cleanup tab shows it as "gave up" until the sender is protected again (0 to 100) |
+| `UNDO_REFRESH` | `500` | most restored messages one undo reads back from Gmail (in the background, about 50 seconds of quota at the default `GMAIL_UNITS_PER_SEC`, used only while nothing else needs it); the rest stay marked as in the inbox (0 to 100000) |
+| `SENDER_WAIT` | `30` | seconds an action waits for another action on the same sender (two tabs, Block then Auto-archive) before it skips that sender and says it is busy (0 to 3600) |
+| `DB_POOL_SIZE` | `10` | Postgres connections Zero Sum keeps open and reuses (the database and its `max_connections` are shared with Inbox Zero). While that many are in use, a new caller waits for one (up to 10 seconds, then it is served anyway); a connection that broke (Postgres restarted) is dropped and replaced (1 to 1000) |
 | `OPENROUTER_API_KEY`, `AI_MODEL`, `AI_BASE_URL` | empty, `anthropic/claude-haiku-5.5`, OpenRouter | all AI features: AI Cleanup, AI sort, AI suggest, background analyst (off without a key; the background analyst is also off until turned on in AI Cleanup) |
-| `AI_MAX_CALLS_PER_DAY`, `AI_PLANS_PER_RUN`, `AI_MIN_EMAILS` | `400`, `4`, `5` | daily AI call cap; senders the background analyst plans per run; minimum emails before a sender is planned |
-| `AI_SORT_RETRIES` | `5` | how often an AI sort pass stopped by a busy AI provider or Gmail is picked up again (15, 30, 45... minutes apart) before it is given up |
-| `QUARANTINE_LABEL`, `QUARANTINE_SHOW` | `Quarantine`, `600` | Gmail label for held mail; messages per account listed on the Quarantine tab |
+| `AI_MAX_CALLS_PER_DAY`, `AI_PLANS_PER_RUN`, `AI_MIN_EMAILS` | `400`, `4`, `5` | daily AI call cap; senders the background analyst plans per run; minimum emails before a sender is planned (0 to 100000, 0 to 100, 1 to 100000) |
+| `AI_SORT_RETRIES` | `5` | how often an AI sort pass stopped by a busy AI provider or Gmail is picked up again (15, 30, 45... minutes apart) before it is given up (0 to 100) |
+| `QUARANTINE_LABEL`, `QUARANTINE_SHOW` | `Quarantine`, `600` | Gmail label for held mail; messages per account listed on the Quarantine tab (0 to 10000) |
 | `GMAIL_UNITS_PER_SEC` | `50` | Gmail quota units per second per account (the bucket holds 5 seconds' worth; below 10, a bulk change of 50 units waits for a full bucket and then goes) |
 | `INBOX_ZERO_REPO` | `elie222/inbox-zero` | tools only: the GitHub repository `tools/check_upstream.py` compares the pinned Inbox Zero version against |
+
+Every number setting is checked when the app starts: one that is not a number, or is outside the range given
+above, stops it with a sentence naming the setting, instead of a traceback or a value that misbehaves later.
 
 ## Security notes
 

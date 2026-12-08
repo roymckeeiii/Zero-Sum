@@ -12,7 +12,7 @@ from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import ACC, POOL, db, gmail, gmail_list, header, pg_text, set_setting, setting
+from core import ACC, POOL, db, env_number, gmail, gmail_list, header, pg_text, set_setting, setting
 from guard import frm, is_protected, protected_set, sender_addr, subject_has
 
 KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
@@ -147,7 +147,7 @@ def _clean_words(ws: Iterable[object] | None) -> list[str]:
     return [w for w in out if w]
 
 
-DAILY_CAP = int(os.environ.get("AI_MAX_CALLS_PER_DAY", "400"))
+DAILY_CAP = env_number("AI_MAX_CALLS_PER_DAY", 400, 0, 100000)
 
 
 class AILimit(PermissionError):
@@ -398,12 +398,12 @@ def classify(rule: object, items: Sequence[tuple[str | None, str | None]]) -> li
 
 
 # ---------------------------------------------------------------- background analyst: plan every sender over time
-PLANS_PER_RUN = int(os.environ.get("AI_PLANS_PER_RUN", "4"))
+PLANS_PER_RUN = env_number("AI_PLANS_PER_RUN", 4, 0, 100)
 # Whether the background analyst runs before anyone has turned it on or off on the AI Cleanup tab. Off: it sends
 # senders' subject lines to the AI provider every collector run with no click, so it waits for an explicit "on".
 # DEFAULT - Roy may change: "0" (off)
 BACKGROUND_DEFAULT = "0"
-MIN_EMAILS = int(os.environ.get("AI_MIN_EMAILS", "5"))
+MIN_EMAILS = env_number("AI_MIN_EMAILS", 5, 1, 100000)
 
 
 def background_plan() -> None:

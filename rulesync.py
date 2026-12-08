@@ -36,9 +36,9 @@
 - Every backup can be restored from the Rules tab (backups() / restore()), the master account's too (saved before
   MASTER_EMAIL moved to it); backups of rules still mapped, and ones the user was told to restore by hand, are kept.
 """
-import hashlib, json, os, threading
+import hashlib, json, threading
 
-from core import ACC, MASTER, db, label_id, labels, log, new_id, record_id, setting
+from core import ACC, MASTER, db, env_number, label_id, labels, log, new_id, record_id, setting
 from izdb import ACTION_FIELDS, ENUM, RULE_FIELDS, has_column  # the upstream columns this copies: declared in izdb.py
 
 MASTER_HINT = bool(MASTER)
@@ -53,7 +53,7 @@ OUTBOUND_ACTION_TYPES = {"FORWARD", "SEND_EMAIL", "REPLY", "CALL_WEBHOOK"}   # t
 LOCK = threading.Lock()
 # Most copies the automatic sync deletes, in total, until someone runs "Sync now" (not per run); a run that would
 # delete more than is left deletes none, and they wait for "Sync now". DEFAULT - Roy may change: 3
-AUTO_MAX_DELETES = int(os.environ.get("RULES_AUTO_MAX_DELETES", "3"))
+AUTO_MAX_DELETES = env_number("RULES_AUTO_MAX_DELETES", 3, 0, 1000)
 MASTER_KEY = "rules_master"   # unified.settings: the master account's e-mail the last confirmed sync ran for
 MASTER_ID_KEY = "rules_master_id"   # and its Inbox Zero account id (re-linking the same e-mail gives a new one)
 AUTO_USED_KEY = "rules_auto_deleted"   # copies the automatic sync deleted since someone last ran Sync now
