@@ -64,6 +64,57 @@ class SetupSteps(unittest.TestCase):
                 self.assertIn(name, text, f"{where} does not name {name}")
 
 
+class ConfigurationTable(unittest.TestCase):
+    """Every number setting's default and range in the README table and in .env.example are the ones the code uses."""
+
+    @staticmethod
+    def shown(v):
+        return str(int(v)) if float(v).is_integer() else str(v)
+
+    def settings(self):
+        import ast
+        out = set()
+        for path in glob.glob(os.path.join(ROOT, "*.py")):
+            for n in ast.walk(ast.parse(read(os.path.basename(path)))):
+                if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", None)) == "env_number":
+                    out.add(tuple(ast.literal_eval(a) for a in n.args[:4]))
+        return out
+
+    def test_defaults_and_ranges_are_the_codes(self):
+        text = read("README.md")
+        table = text.split("\n## Configuration\n", 1)[1].split("\n## ", 1)[0]
+        rows = {ln.split("|")[1]: ln for ln in table.splitlines() if ln.startswith("| `")}
+        example = read(".env.example")
+        settings = self.settings()
+        self.assertGreaterEqual(len({s[0] for s in settings}), 20)
+        for name, default, low, high in sorted(settings):
+            cell, row = next((c, r) for c, r in rows.items() if f"`{name}`" in c)
+            names = re.findall(r"`([A-Z0-9_]+)`", cell)
+            defaults = re.findall(r"`([^`]*)`", row.split("|")[2])
+            self.assertEqual(defaults[names.index(name)], self.shown(default), name)
+            span = f"{self.shown(low)} to {self.shown(high)}"
+            if len(names) > 1 and f"`{name}` outside {span}" not in table:
+                own = re.sub(r"`[A-Z0-9_]+` outside [\d.]+ to [\d.]+", "", row.split("|")[3])   # other settings'
+                spans = re.findall(r"(-?[\d.]+ to -?[\d.]+)", own)
+                self.assertEqual(spans[names.index(name)] if len(spans) > 1 else spans[0], span, name)
+            else:
+                self.assertTrue(span in row or f"`{name}` outside {span}" in table, f"{name}: {span}")
+            m = re.search(rf"(?m)^{name}=(.*)$", example)
+            if m:
+                self.assertEqual(m.group(1), self.shown(default), name)
+
+    def test_every_inbox_key_is_documented(self):
+        js = read("app.js")
+        handler = js.split("document.onkeydown", 1)[1].split("\n};", 1)[0]
+        keys = set(re.findall(r'e\.key === "(.)"', handler)) - {" "}
+        self.assertGreaterEqual(keys, {"j", "k", "e", "s", "#", "u", "/"})
+        inbox_row = next(ln for ln in read("README.md").splitlines() if ln.startswith("| **Inbox** |"))
+        hint = re.search(r"Keys: ([^<]*)<", read("index.html")).group(1)
+        for k in sorted(keys):
+            self.assertIn(f"`{k}`", inbox_row, f"README Inbox keys miss {k}")
+            self.assertRegex(hint, rf"(^|[ /]){re.escape(k)}([ /]|$)", f"index.html key hint misses {k}")
+
+
 class Quadlet(unittest.TestCase):
     def test_it_is_hardened_local_only_and_health_checked_deeply(self):
         unit = read("deploy", "zero-sum.container.in")
