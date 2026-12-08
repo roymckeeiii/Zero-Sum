@@ -167,12 +167,12 @@ class Quota(unittest.TestCase):
         self.assertEqual(core._cost("GET", "/labels/INBOX"), 1)
 
     def test_bucket_paces(self):
-        b = core.Bucket()
-        b.RATE, b.tokens, b.at = 200.0, 0.0, time.monotonic()
-        t = time.monotonic()
+        b, clock = VirtualClock.bucket()
+        b.RATE, b.tokens, b.at = 200.0, 0.0, clock.t
         for _ in range(4):
             b.take(50)
-        self.assertGreater(time.monotonic() - t, 0.8)
+        self.assertGreaterEqual(clock.t, 1.0)   # 200 units at 200 a second, from an empty bucket
+        self.assertLess(clock.t, 1.1)
 
     def test_a_call_dearer_than_the_whole_bucket_still_goes_at_a_low_rate(self):
         # GMAIL_UNITS_PER_SEC=8 holds at most 40 units: a batchModify (50) used to wait for them forever
@@ -186,14 +186,16 @@ class Quota(unittest.TestCase):
         self.assertLess(b.tokens, 1.0)   # it took the whole bucket: the next call waits its turn
 
     def test_background_work_waits_for_spare_quota(self):
-        b = core.Bucket()
-        b.RATE, b.tokens, b.at = 1.0, 0.0, time.monotonic()   # another job has just spent it all
+        b, clock = VirtualClock.bucket()
+        b.RATE, b.tokens, b.at = 1.0, 0.0, clock.t   # another job has just spent it all
         self.assertFalse(b.spare(0.2))
-        b.RATE, b.tokens, b.at = 100.0, 300.0, time.monotonic()   # nobody else is using it
+        self.assertAlmostEqual(clock.t, 0.2)          # it waited its whole timeout, no longer
+        b.RATE, b.tokens, b.at = 100.0, 300.0, clock.t   # nobody else is using it
         self.assertTrue(b.spare(0.2))
         self.assertGreaterEqual(b.tokens, 300.0)   # waiting takes nothing
 
     def test_jobs_waiting_for_spare_quota_start_one_at_a_time(self):
+        # real time on purpose: the waiters must really overlap, which a clock that moves only on sleep cannot give
         import threading
         b = core.Bucket()
         b.RATE, b.tokens, b.at = 100.0, 500.0, time.monotonic()   # idle: every waiter would see it as spare
@@ -203,6 +205,27 @@ class Quota(unittest.TestCase):
         [t.join() for t in ts]
         self.assertEqual(sorted(got), [False, False, False, True])   # the next one goes after 100 / RATE = 1 s
         self.assertTrue(b.spare(1.5, cost=100))
+
+
+class VirtualClock:
+    """A bucket's clock that moves only when the bucket sleeps, so pacing is checked exactly and without waiting.
+    For one thread only: waiters in several threads need real time to overlap."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += max(seconds, 0.0)
+
+    @classmethod
+    def bucket(cls):
+        clock, b = cls(), core.Bucket()
+        b.now, b.sleep = clock.now, clock.sleep
+        b.at = clock.t
+        return b, clock
 
 
 class FakeDb:

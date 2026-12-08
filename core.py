@@ -8,6 +8,7 @@ the Account table, so it cannot break Inbox Zero's own logins.
 import hashlib, json, os, random, re, secrets, string, threading, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from types import TracebackType
+from collections.abc import Callable
 from typing import Any, Literal, overload
 
 import psycopg
@@ -307,23 +308,26 @@ class Bucket:
     """Per-account token bucket in Gmail quota units. Gmail allows 15,000 units per user per minute (250/s), and
     Inbox Zero spends from the same per-user quota, so this keeps well below: GMAIL_UNITS_PER_SEC (default 50)."""
     RATE = env_number("GMAIL_UNITS_PER_SEC", 50.0, 0.01, 10000.0, float)
+    # the clock, as attributes so a test can give one bucket a virtual clock instead of waiting in real time
+    now: Callable[[], float] = staticmethod(time.monotonic)
+    sleep: Callable[[float], None] = staticmethod(time.sleep)
 
     def __init__(self) -> None:
-        self.lock, self.tokens, self.at = threading.Lock(), self.RATE * 5, time.monotonic()
+        self.lock, self.tokens, self.at = threading.Lock(), self.RATE * 5, self.now()
         self.spare_after = 0.0   # spare() lets no other caller go before this (monotonic seconds)
 
     def take(self, cost: float) -> None:
         cost = min(cost, self.RATE * 5)   # dearer than a full bucket (a low GMAIL_UNITS_PER_SEC): wait for it to fill
         while True:
             with self.lock:
-                now = time.monotonic()
+                now = self.now()
                 self.tokens = min(self.RATE * 5, self.tokens + (now - self.at) * self.RATE)
                 self.at = now
                 if self.tokens >= cost:
                     self.tokens -= cost
                     return
                 wait = (cost - self.tokens) / self.RATE
-            time.sleep(wait)
+            self.sleep(wait)
 
     def spare(self, timeout: float, cost: float = 0) -> bool:
         """Wait until the bucket is at least half full, i.e. nothing else is spending this account's quota right now,
@@ -333,20 +337,20 @@ class Bucket:
         Background work calls this before each small step, so it only starts a step while the quota is idle. Nothing
         is reserved: a request (or the collector) starting during that step shares the bucket with it for those few
         seconds."""
-        end = time.monotonic() + timeout
+        end = self.now() + timeout
         while True:
             with self.lock:
-                now = time.monotonic()
+                now = self.now()
                 self.tokens = min(self.RATE * 5, self.tokens + (now - self.at) * self.RATE)
                 self.at = now
                 if self.tokens >= self.RATE * 2.5 and now >= self.spare_after:
                     self.spare_after = now + cost / self.RATE
                     return True
                 wait = max((self.RATE * 2.5 - self.tokens) / self.RATE, self.spare_after - now)
-            left = end - time.monotonic()
+            left = end - self.now()
             if left <= 0:
                 return False
-            time.sleep(min(wait + random.uniform(0.1, 0.5), left))   # spread out: waiters do not all wake together
+            self.sleep(min(wait + random.uniform(0.1, 0.5), left))   # spread out: waiters do not all wake together
 
 
 _buckets: dict[str, Bucket] = {}
