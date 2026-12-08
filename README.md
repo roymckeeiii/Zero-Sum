@@ -497,6 +497,12 @@ annotated). `eslint.config.mjs` holds ESLint's, core rules only, for `app.js` an
 The tests use fakes for Gmail, the database and the AI provider: no network or database is needed. The page tests
 (`tests/*.js`) run under Node from the Python suite and are skipped when `node` is not installed.
 
+`tests/test_fuzz_*.py` feed the parsers malformed, odd and hostile input: request bodies (every POST handler), AI
+provider answers (through a fake provider), the stranger-written parts of Gmail messages, rule definitions and the
+pacing settings. They use seeded `random` with a fixed number of cases, so every run is the same; a failure prints
+the input that broke it. Each checks that bad input is refused the documented way (400 / 409, a provider error, or
+the app not starting) and that nothing was changed first.
+
 ## License
 
 [AGPL-3.0](LICENSE), the same license as Inbox Zero. Inbox Zero's own license adds terms restricting commercial
