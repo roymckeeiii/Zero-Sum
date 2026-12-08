@@ -40,13 +40,13 @@ strict_equality = true
 cache_dir = "/dev/null"
 ignore_missing_imports = true
 
-# Stricter for the shared plumbing (DB pool, tokens, Gmail calls), the sender and Quarantine actions, bulk Gmail changes
-# and undo, rule sync, the sign-in check, the Inbox Zero schema contract, the sender guard every destructive path ends
-# in, the collector, analytics, the cleanup facade, the AI provider calls and AI sort, the upstream check, the merged
-# inbox, and the fakes every test relies on: every function annotated, no bare generics.
+# Stricter, and now for every file above: every function annotated, no bare generics. Each module was added on its own
+# (the shared plumbing, the web server, the sender and Quarantine actions, bulk Gmail changes and undo, rule sync, the
+# sign-in check, the Inbox Zero schema contract, the sender guard, the collector, analytics, the cleanup facade, the AI
+# provider calls and AI sort, the upstream check, the merged inbox and the test fakes).
 [[tool.mypy.overrides]]
-module = ["access", "actions", "core", "gmailops", "izdb", "rulesync", "guard", "analytics", "cleanup", "collector",
-          "aisort", "check_upstream", "inbox", "ai", "fakes"]
+module = ["access", "actions", "app", "core", "gmailops", "izdb", "rulesync", "guard", "analytics", "cleanup",
+          "collector", "aisort", "check_upstream", "inbox", "ai", "fakes"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 disallow_any_generics = true

@@ -16,8 +16,10 @@ be in ALLOWED_EMAILS, and every POST needs a custom header (no cross-site form p
 (default 127.0.0.1; the container image sets 0.0.0.0, where the published port decides who can reach it). Background jobs: collector every COLLECT_EVERY_MIN, rule sync every
 RULES_EVERY_MIN (only when auto sync is on in the Rules tab).
 """
-import io, json, os, re, secrets, sys, threading, time, traceback, urllib.parse
+import io, json, os, re, secrets, socket, sys, threading, time, traceback, urllib.parse
+from collections.abc import Buffer, Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, TypeVar
 
 import access, actions, ai, aisort, analytics, collector, core, gmailops, inbox, izdb, rulesync
 from core import init_schema, log, set_setting
@@ -49,7 +51,8 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' 
        "font-src https://fonts.gstatic.com; img-src 'self' data: https:; "
        "connect-src 'self'; frame-src 'self' about:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
-GET = {
+# path -> handler of the parsed query string (GET) or of the JSON object sent (POST); what it returns is sent as JSON
+GET: dict[str, Callable[[dict[str, list[str]]], object]] = {
     "/api/config": lambda q: {"inboxZeroUrl": INBOX_ZERO_URL, "master": core.MASTER or None, "ai": bool(ai.KEY)},
     "/api/accounts": lambda q: inbox.accounts(),
     "/api/messages": inbox.messages,
@@ -70,12 +73,12 @@ GET = {
 }
 
 
-def _auto(d):
+def _auto(d: dict[str, Any]) -> dict[str, bool]:
     set_setting("rules_auto", "1" if d.get("on") else "0")
     return {"ok": True}
 
 
-def _collect(d):
+def _collect(d: dict[str, Any]) -> dict[str, bool]:
     """Collect now. While a run is going (the COLLECT_EVERY_MIN job, or an earlier click) a new one would return at once
     (collect_all takes COLLECT_LOCK), so the answer says that instead of "started"."""
     if collector.COLLECT_LOCK.locked():
@@ -84,7 +87,7 @@ def _collect(d):
     return {"ok": True, "started": True}
 
 
-POST = {
+POST: dict[str, Callable[[dict[str, Any]], object]] = {
     "/api/action": inbox.action,
     "/api/sender": actions.sender_action,
     "/api/sender/preview": actions.preview,
@@ -108,10 +111,10 @@ POST = {
 }
 
 
-_deep: dict = {"at": 0.0, "result": None, "lock": threading.Lock()}
+_deep: dict[str, Any] = {"at": 0.0, "result": None, "lock": threading.Lock()}
 
 
-def deep_health():
+def deep_health() -> tuple[int, dict[str, Any]]:
     """(status, body) for /healthz?deep=1: 200 only when the database answers and has every Inbox Zero table, column
     and enum this app depends on (izdb.py). Needs no sign-in, so the answer is cached for 30 seconds and says only
     how many problems there are; what they are is in the log."""
@@ -126,10 +129,11 @@ def deep_health():
                 print(f"[health] database check failed: {repr(e)[:300]}", flush=True)
                 res = (503, {"ok": False, "error": "database"})
             _deep.update(at=time.time(), result=res)
-        return _deep["result"]
+        cached: tuple[int, dict[str, Any]] = _deep["result"]
+        return cached
 
 
-def check_upstream_schema():
+def check_upstream_schema() -> list[str] | None:
     """At start: say exactly which upstream tables, columns or enums are missing. The app keeps serving (most of it
     still works, and plain /healthz stays up); /healthz?deep=1 is what fails, and what an updater should poll."""
     try:
@@ -151,13 +155,13 @@ class _Deadline(io.RawIOBase):
     only for what is left of it (and at most `idle` seconds), so a client sending a byte now and then cannot keep the
     request open."""
 
-    def __init__(self, sock, deadline, idle):
+    def __init__(self, sock: socket.socket, deadline: float, idle: float) -> None:
         self.sock, self.deadline, self.idle = sock, deadline, idle
 
-    def readable(self):
+    def readable(self) -> bool:
         return True
 
-    def readinto(self, b):
+    def readinto(self, b: Buffer) -> int:
         left = self.deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("request not received in time")
@@ -170,32 +174,33 @@ class H(BaseHTTPRequestHandler):
     timeout = 30   # seconds a connection may sit without sending: an idle or trickling client cannot hold a thread
     read_deadline = READ_DEADLINE   # and the whole request (headers and body) must arrive within this
 
-    def setup(self):
+    def setup(self) -> None:
         super().setup()
         self.rfile.close()   # replaced: same socket, but every read counts against one deadline for the request
         self.started = time.monotonic()
         self.deadline = _Deadline(self.connection, self.started + self.read_deadline, self.timeout)
         self.rfile = io.BufferedReader(self.deadline)
 
-    def work(self, fn, *args):
+    def work(self, fn: Callable[..., object], *args: object) -> object:
         """Run fn once the request has been read, in one of the server's request slots (the request cap). /healthz
         does not take one, and a connection still sending its request holds none."""
         slots = getattr(self.server, "slots", None)
         if slots is None:
             return fn(*args)
         if not slots.acquire(timeout=SLOT_WAIT):
-            return self.send(503, {"error": "busy, try again"})
+            self.send(503, {"error": "busy, try again"})
+            return None
         try:
             return fn(*args)
         finally:
             slots.release()
 
-    def log_message(self, fmt, *args):
+    def log_message(self, fmt: str, *args: Any) -> None:
         # failed requests only, and without their query strings: those carry search words, account and message ids
         if len(args) > 1 and str(args[1])[:1] in "45":
             print(fmt % tuple(re.sub(r"\?[^\s\"']*", "", a) if isinstance(a, str) else a for a in args), flush=True)
 
-    def send(self, code, body, ctype="application/json"):
+    def send(self, code: int, body: object, ctype: str = "application/json") -> None:
         b = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
         self.connection.settimeout(self.timeout)   # the read deadline was for receiving; answering has its own
         self.send_response(code)
@@ -206,10 +211,9 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
-    def drain(self, seconds):
+    def drain(self, seconds: float) -> None:
         """After an early answer: say no more is coming, then read and drop what the client is still sending for a
         moment. Closing with unread bytes would make the system send a reset, which can arrive before the answer."""
-        import socket
         try:
             self.connection.shutdown(socket.SHUT_WR)
         except OSError:
@@ -223,14 +227,14 @@ class H(BaseHTTPRequestHandler):
             except OSError:
                 return
 
-    def refuse(self, code, body):
+    def refuse(self, code: int, body: object) -> None:
         """An answer sent before the request body was read (403, 400, 413): the body is drained as after a 408, so the
         client gets this answer and not a reset (which the page could only report as "could not reach Zero Sum")."""
         self.close_connection = True
         self.send(code, body)
         self.drain(DRAIN_408)
 
-    def local_host(self):
+    def local_host(self) -> bool:
         """Is the request addressed to this machine by name (Host: localhost, 127.0.0.1, [::1] or a TRUSTED_HOSTS
         name, any port)? Used in header mode, against DNS rebinding."""
         host = (self.headers.get("Host") or "").strip().lower()
@@ -238,7 +242,7 @@ class H(BaseHTTPRequestHandler):
             host[:host.index("]") + 1] if host.startswith("[") else host.rsplit(":", 1)[0])
         return name in LOOPBACK_HOSTS or name in TRUSTED_HOSTS
 
-    def allowed(self, body_follows=False):
+    def allowed(self, body_follows: bool = False) -> bool:
         if access.ENABLED:   # the signed Access token decides; the plain email header is not trusted
             user = access.email_from(self.headers.get("Cf-Access-Jwt-Assertion"))
         elif HEADER_TRUST:   # explicit override: whoever can reach the port can write this header
@@ -250,7 +254,7 @@ class H(BaseHTTPRequestHandler):
         (self.refuse if body_follows else self.send)(403, {"error": "not allowed"})
         return False
 
-    def run(self, fn, arg):
+    def run(self, fn: Callable[[Any], object], arg: object) -> None:
         try:
             self.send(200, fn(arg))
         except PermissionError as e:
@@ -264,7 +268,7 @@ class H(BaseHTTPRequestHandler):
             self.send(502, {"error": f"Something went wrong (reference {ref}); the details are in Zero Sum's log.",
                             "ref": ref})
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         u = urllib.parse.urlparse(self.path)
         if u.path == "/healthz":   # plain: the process is up. ?deep=1: the database and the upstream schema too
             if urllib.parse.parse_qs(u.query).get("deep", ["0"])[0] == "1":
@@ -272,7 +276,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True})
         self.work(self._get, u)
 
-    def _get(self, u):
+    def _get(self, u: urllib.parse.ParseResult) -> None:
         if not self.allowed():
             return
         if u.path in STATIC:
@@ -283,7 +287,7 @@ class H(BaseHTTPRequestHandler):
             return self.run(GET[u.path], urllib.parse.parse_qs(u.query))
         self.send(404, {"error": "not found"})
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         if not self.allowed(body_follows=True):
             return
         if self.path not in POST or self.headers.get("X-Requested-With") != "zero-sum":
@@ -327,12 +331,13 @@ class Server(ThreadingHTTPServer):
     # beyond that was refused at the door before Zero Sum ever saw it
     request_queue_size = 64
 
-    def __init__(self, address, handler, max_threads=MAX_THREADS, max_connections=MAX_CONNECTIONS):
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler], max_threads: int = MAX_THREADS,
+                 max_connections: int = MAX_CONNECTIONS) -> None:
         self.slots = threading.BoundedSemaphore(max_threads)
         self.conns = threading.BoundedSemaphore(max_connections)
         super().__init__(address, handler)
 
-    def process_request(self, request, client_address):
+    def process_request(self, request: Any, client_address: Any) -> None:
         if not self.conns.acquire(blocking=False):
             try:
                 request.settimeout(1)
@@ -347,22 +352,22 @@ class Server(ThreadingHTTPServer):
             self.conns.release()
             raise
 
-    def process_request_thread(self, request, client_address):
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
             self.conns.release()
 
 
-def settings():
+def settings() -> tuple[int, int, int, float]:
     """(COLLECT_EVERY_MIN, RULES_EVERY_MIN, PORT, GMAIL_UNITS_PER_SEC) as the app runs with them: read at start, each
     in the range it can run with, or the app does not start (core.env_number)."""
     return (core.env_number("COLLECT_EVERY_MIN", 15, 1, 1440), core.env_number("RULES_EVERY_MIN", 10, 1, 1440),
             core.env_number("PORT", 8080, 1, 65535), core.env_number("GMAIL_UNITS_PER_SEC", 50.0, 0.01, 10000.0, float))
 
 
-def every(seconds, fn, first_delay):
-    def loop():
+def every(seconds: float, fn: Callable[[], object], first_delay: float) -> None:
+    def loop() -> None:
         time.sleep(first_delay)
         while True:
             try:
@@ -373,7 +378,7 @@ def every(seconds, fn, first_delay):
     threading.Thread(target=loop, daemon=True).start()
 
 
-def auto_rules():
+def auto_rules() -> None:
     from core import setting
     if setting("rules_auto", "0") == "1":
         res = rulesync.sync(apply=True, auto=True)   # deletes at most rulesync.AUTO_MAX_DELETES copies between two Sync now
@@ -383,7 +388,7 @@ def auto_rules():
             print(f"[rules] auto sync: {len(changed)} change(s), {len(held)} waiting for Sync now", flush=True)
 
 
-def sign_in_mode():
+def sign_in_mode() -> str:
     """How requests are authenticated, decided once at start: "token" (the verified Cloudflare Access token) or
     "header" (the plain e-mail header, only with ALLOW_HEADER_TRUST=1). With neither, the app does not start: a
     header alone proves nothing, since anything that can reach the port can send it."""
@@ -396,7 +401,7 @@ def sign_in_mode():
                      f"makes the app believe the {AUTH_HEADER} header as sent by whoever can reach the port.")
 
 
-def init_db():
+def init_db() -> None:
     """Run grants.sql as Inbox Zero's database owner and give the role the password in DATABASE_URL."""
     import psycopg
     import psycopg.conninfo
@@ -432,7 +437,7 @@ def init_db():
     print("init-db: role iz_unified and schema unified are ready", flush=True)
 
 
-def _refused(e, text):
+def _refused(e: BaseException, text: str) -> bool:
     """True for a login the server refused: a wrong password (Postgres says the same when the role does not exist), or
     none given where one is needed."""
     import psycopg
@@ -440,7 +445,7 @@ def _refused(e, text):
         x in text for x in ("password authentication failed", "no password supplied"))
 
 
-def setup_hint(e, during="start"):
+def setup_hint(e: BaseException, during: str = "start") -> str | None:
     """One plain sentence for a database error a first run (or a wrong DATABASE_URL) meets, or None. A refused login
     (wrong password) and a database that is simply not set up yet get different instructions: running init-db again
     does not help when ADMIN_DATABASE_URL itself is refused."""
@@ -475,7 +480,10 @@ def setup_hint(e, during="start"):
     return None
 
 
-def first_run(step, during="start"):
+T = TypeVar("T")
+
+
+def first_run(step: Callable[[], T], during: str = "start") -> T:
     """Run a set-up step; a known first-run database error ends the program with setup_hint, not a traceback."""
     import psycopg
     try:
@@ -487,7 +495,7 @@ def first_run(step, during="start"):
         raise SystemExit("zero-sum: " + hint) from None
 
 
-def adopt_filters_cli(args):
+def adopt_filters_cli(args: list[str]) -> None:
     init_schema()
     res = gmailops.adopt_filters({"apply": "--apply" in args, "all": "--all" in args})
     for a in res["accounts"]:
