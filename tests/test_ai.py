@@ -360,6 +360,16 @@ class AnalyzeOnce(unittest.TestCase):
         self.assertEqual((ai._running["busy"], ai._running["done"], ai._running["total"]), (False, 2, 2))
         self.assertTrue(ai.analyze({})["started"])   # finished: the next click starts again
 
+    def test_an_analysis_whose_thread_cannot_start_does_not_stay_marked_running(self):
+        # otherwise every later click (and the background analyst) is refused until a restart
+        def no_thread(*a, **k):
+            raise RuntimeError("can't start new thread")
+        with Patched(ai, threading=__import__("types").SimpleNamespace(Thread=no_thread)):
+            with self.assertRaises(RuntimeError):
+                ai.analyze({})
+        self.assertFalse(ai._running["busy"])
+        self.assertTrue(ai.analyze({})["started"])
+
     def test_the_background_analyst_waits_for_a_started_analysis(self):
         ai.analyze({})
         ai._analyze(["big@shop.com"])                 # the collector's run, between the click and the thread starting
