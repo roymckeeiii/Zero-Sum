@@ -51,6 +51,8 @@ def senders_of(acc_id: str, ids: list[str], budget: Callable[[int], int] | None 
         with db() as c:
             who.update(c.execute("SELECT id, from_addr FROM unified.msg WHERE account_id = %s AND id = ANY(%s)",
                                  (acc_id, ids[i:i + 5000])).fetchall())
+    # the collector stores a From with no address as "unknown": a sender that cannot be told, never an address
+    who = {k: (v if v and "@" in v else None) for k, v in who.items()}
     rest = [i for i in ids if i not in who]
     for i in range(0, len(rest), 5000):
         with db() as c:

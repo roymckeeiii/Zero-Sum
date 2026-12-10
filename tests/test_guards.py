@@ -632,6 +632,21 @@ class Quarantine(World):
         self.assertIn("1 moved to Trash", note)
         self.assertIn("4 left in Quarantine", note)
 
+    def test_mail_the_collector_stored_without_a_sender_address_stays_in_quarantine(self):
+        # a From with no address is stored as "unknown" in the local history: that is a sender that cannot be told,
+        # not a sender called "unknown", so Delete all leaves it as it leaves mail Gmail cannot say the sender of
+        self.db.on("SELECT id, from_addr FROM unified.msg", [("aaaa01", JUNK), ("bbbb02", "unknown"), ("cccc03", ME)])
+        r = cleanup.quarantine_action({"action": "delete", "all": True})
+        self.assertEqual(self.trashed(), [["aaaa01"]])
+        self.assertIn("4 left in Quarantine", r["results"][0]["note"])
+
+    def test_the_inbox_delete_refuses_a_message_stored_without_a_sender_address(self):
+        import gmailops
+        self.db.on("SELECT id, from_addr FROM unified.msg", [("bbbb02", "unknown")])
+        with self.assertRaisesRegex(PermissionError, "could not be read"):
+            gmailops.trash_chosen("acc1", ["bbbb02"])
+        self.assertEqual(self.trashed(), [])
+
     def test_delete_chosen_messages_is_held_to_the_same_rule(self):
         items = [{"account": "acc1", "id": i} for i in ("aaaa01", "bbbb02", "cccc03", "dddd04", "eeee05")]
         cleanup.quarantine_action({"action": "delete", "items": items})
