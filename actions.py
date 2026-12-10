@@ -160,7 +160,7 @@ def _protect_in_gmail(keys: list[str], accounts: list[dict[str, Any]] | None = N
         for acc in accounts:
             done, cleared, busy, failed = _protect_account(acc, keys)
             try:
-                left = foreign_filters(acc["id"], keys)
+                left = foreign_filters(acc["id"], keys, same_mailbox=True)
             except Exception as e:  # noqa: BLE001
                 left = 0
                 failed.append(("(filter check)", str(e)[:200]))
@@ -408,7 +408,7 @@ def sender_action(d: dict[str, Any]) -> dict[str, Any]:
                         remove_app_filters(acc["id"], addr, kinds=("never_spam",), exact=True)
                 if act == "protect":
                     _pending(addr, acc["id"])
-                    left += foreign_filters(acc["id"], addr)
+                    left += foreign_filters(acc["id"], addr, same_mailbox=True)
             except SenderBusy:
                 busy.append(acc["email"])
                 if act == "protect":

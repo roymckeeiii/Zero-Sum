@@ -275,9 +275,25 @@ def remove_trash_filters(acc_id: str, key: str) -> int:
     return remove_app_filters(acc_id, key, kinds=("trash",))
 
 
-def foreign_filters(acc_id: str, keys: str | Iterable[str]) -> int:
+def _filter_covers(who: object, key: str, same_mailbox: bool) -> bool:
+    """Does a Gmail filter's `from` value reach mail from `key` (an address or "@domain")? Its own sender or a
+    subdomain of a domain key, a filter for the address's whole domain ("@shop.com", or "shop.com" as Gmail allows;
+    not a bare top-level domain), and with same_mailbox (Protect) every spelling is_protected counts as the address."""
+    who = str(who or "").strip().lower()
+    if sender_matches(who, key):
+        return True
+    if key.startswith("@") or not who:
+        return False
+    dom = who if who.startswith("@") else (f"@{who}" if "@" not in who else "")
+    if "." in dom and sender_matches(key, dom):
+        return True
+    return same_mailbox and "@" in who.lstrip("@") and mailbox(who) == mailbox(key)
+
+
+def foreign_filters(acc_id: str, keys: str | Iterable[str], same_mailbox: bool = False) -> int:
     """How many Gmail filters that this app did NOT create still take these senders' mail out of the inbox or to
-    Trash. They are left alone; the caller tells the user, because a "protected" sender is then not fully protected."""
+    Trash. They are left alone; the caller tells the user, because a "protected" sender is then not fully protected.
+    same_mailbox=True (Protect) also counts filters for the other spellings Protect covers (see _filter_covers)."""
     keys = [keys] if isinstance(keys, str) else list(keys)
     with db() as c:
         mine = {r[0] for r in c.execute("SELECT filter_id FROM unified.filter WHERE account_id = %s", (acc_id,)).fetchall()}
@@ -286,7 +302,7 @@ def foreign_filters(acc_id: str, keys: str | Iterable[str]) -> int:
         act = f.get("action") or {}
         moves = "TRASH" in (act.get("addLabelIds") or []) or "INBOX" in (act.get("removeLabelIds") or [])
         who = (f.get("criteria") or {}).get("from")
-        if moves and f.get("id") not in mine and any(sender_matches(who, k) for k in keys):
+        if moves and f.get("id") not in mine and any(_filter_covers(who, k, same_mailbox) for k in keys):
             n += 1
     return n
 

@@ -505,6 +505,30 @@ class Removed(World):
         cleanup._protect_account({"id": "acc1", "email": "me@x.com"}, [S])
         self.assertEqual(sorted(self.deleted()), ["F1", "F2", "F3", "F5"])
 
+    def test_protect_tells_about_a_hand_made_filter_for_another_spelling_it_protects(self):
+        # a Trash filter made by hand for deals+promo@shop.com goes on trashing mail is_protected counts as the
+        # protected deals@shop.com's: it is left in place, but the user must be told, as for one for deals@ itself
+        self.g.filters["acc1"] = [f for f in self.g.filters["acc1"] if f["id"] != "H1"]
+        self.g.filters["acc1"].append({"id": "H2", "criteria": {"from": "deals+promo@shop.com"},
+                                       "action": {"removeLabelIds": ["INBOX"]}})
+        self.g.filters["acc1"].append({"id": "H3", "criteria": {"from": "j.doe@gmail.com"}, "action": {"addLabelIds": ["TRASH"]}})
+        r = cleanup.sender_action({"addr": S, "action": "protect", "accounts": ["acc1"]})
+        self.assertIn(cleanup.FOREIGN_NOTE.format(n=1), r["results"][0]["note"])
+        self.assertEqual(cleanup.foreign_filters("acc1", ["jdoe@googlemail.com"], same_mailbox=True), 1)
+        self.assertEqual(cleanup.foreign_filters("acc1", [S, "jdoe@gmail.com"], same_mailbox=True), 2)
+        self.assertEqual(cleanup.foreign_filters("acc1", S), 0)   # Keep and Reset: the exact sender, as before
+        self.assertIn("H2", self.live())                         # never deleted
+
+    def test_a_hand_made_filter_for_the_senders_whole_domain_is_told_about(self):
+        # from:@shop.com (or from:shop.com) in Gmail moves deals@shop.com's mail as well
+        self.g.filters["acc1"] = [f for f in self.g.filters["acc1"] if f["id"] != "H1"]
+        for i, who in enumerate(("@shop.com", "Shop.com", "@mail.shop.com", "@notshop.com", "@com")):
+            self.g.filters["acc1"].append({"id": f"D{i}", "criteria": {"from": who}, "action": {"addLabelIds": ["TRASH"]}})
+        self.assertEqual(cleanup.foreign_filters("acc1", S), 2)
+        r = cleanup.sender_action({"addr": S, "action": "protect", "accounts": ["acc1"]})
+        self.assertIn(cleanup.FOREIGN_NOTE.format(n=2), r["results"][0]["note"])
+        self.assertEqual(cleanup.foreign_filters("acc1", "@shop.com"), 3)   # a domain key covers its subdomains
+
     def test_block_and_keep_still_replace_only_the_exact_senders_filters(self):
         cleanup._filter("acc1", "deals+promo@shop.com", cleanup.TRASH_FILTER, "trash")
         self.g.calls.clear()
