@@ -139,7 +139,7 @@ def _protect_account(acc: dict[str, Any], keys: Iterable[str]) -> tuple[int, int
                 if k not in protected_set():   # unprotected (and perhaps blocked) since this run began: hands off
                     _pending(k, acc["id"])
                     continue
-                cleared += remove_app_filters(acc["id"], k)
+                cleared += remove_app_filters(acc["id"], k, same_mailbox=True)
                 _filter(acc["id"], k, NEVER_SPAM_FILTER, "never_spam", source="protect")
             done += 1
             _pending(k, acc["id"])
@@ -402,7 +402,7 @@ def sender_action(d: dict[str, Any]) -> dict[str, Any]:
             try:
                 with _sender_lock(acc["id"], addr):
                     if act == "protect":  # what was set up before the protection must stop moving its mail: Trash,
-                        cleared += remove_app_filters(acc["id"], addr)   # archive and quarantine filters alike
+                        cleared += remove_app_filters(acc["id"], addr, same_mailbox=True)   # archive and quarantine filters alike
                         _filter(acc["id"], addr, NEVER_SPAM_FILTER, "never_spam", source="protect")
                     else:
                         remove_app_filters(acc["id"], addr, kinds=("never_spam",), exact=True)

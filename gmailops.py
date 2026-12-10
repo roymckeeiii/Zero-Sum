@@ -9,7 +9,7 @@ from typing import Any
 
 from collector import CPOOL, SKIP, _store, qs
 from core import ACC, POOL, db, env_number, gmail, gmail_list, gmail_spare, header, label_id, log, pg_text, record_id
-from guard import (frm, guard_sender, is_protected, own_address, own_set, protected_set, removes_mail, sender_addr,
+from guard import (frm, guard_sender, is_protected, mailbox, own_address, own_set, protected_set, removes_mail, sender_addr,
                    sender_matches, SENDER_KEY)
 from inbox import Item, meta
 
@@ -240,18 +240,22 @@ def _same_action(a: dict[str, Any], b: dict[str, Any]) -> bool:
 
 
 def remove_app_filters(acc_id: str, keys: str | Iterable[str], kinds: Iterable[str] = AUTOMATION_KINDS,
-                       exact: bool = False) -> int:
+                       exact: bool = False, same_mailbox: bool = False) -> int:
     """Delete the Gmail filters this app created (unified.filter) in one account for a sender, a domain ("@example.com",
     subdomains included) or a list of them, of the given kinds. Only recorded filters are touched: a filter someone
     made by hand in Gmail, even `from:x -> Trash`, is never deleted. With exact=True the recorded sender must equal
-    the key (unprotecting a domain leaves the never-spam filter of a separately protected address). Returns how many."""
+    the key (unprotecting a domain leaves the never-spam filter of a separately protected address). With
+    same_mailbox=True (Protect) an address key also covers every spelling is_protected counts as it (+tag, Gmail dots,
+    googlemail.com): Zero Sum's own Trash filter for deals+promo@ must not go on trashing a protected deals@'s mail.
+    Returns how many."""
     keys = [keys] if isinstance(keys, str) else list(keys)
     with db() as c:
         rows = c.execute("SELECT filter_id, addr FROM unified.filter WHERE account_id = %s AND kind = ANY(%s) "
                          "ORDER BY created_at, filter_id", (acc_id, list(kinds))).fetchall()
     n = 0
     for fid, addr in rows:
-        if not any((addr == k) if exact else sender_matches(addr, k) for k in keys):
+        if not any((addr == k) if exact else sender_matches(addr, k) or (
+                same_mailbox and not k.startswith("@") and mailbox(addr) == mailbox(k)) for k in keys):
             continue
         try:
             gmail(acc_id, f"/settings/filters/{fid}", "DELETE")

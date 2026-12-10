@@ -486,6 +486,31 @@ class Removed(World):
         cleanup.sender_action({"addr": "@shop.com", "action": "protect"})
         self.assertEqual(sorted(self.deleted()), ["F1", "F2", "F3"])
 
+    def test_protect_removes_the_filters_of_every_spelling_it_protects(self):
+        # is_protected counts deals+promo@shop.com (and for Gmail the dotted spellings) as the protected sender, so
+        # Zero Sum's own Trash filter for that spelling must go too: it would keep trashing a protected sender's mail
+        cleanup._filter("acc1", "deals+promo@shop.com", cleanup.TRASH_FILTER, "trash")
+        cleanup._filter("acc1", "j.doe@gmail.com", cleanup.TRASH_FILTER, "trash")
+        self.g.calls.clear()
+        cleanup.sender_action({"addr": S, "action": "protect"})
+        cleanup.sender_action({"addr": "jdoe@googlemail.com", "action": "protect"})
+        self.assertEqual(sorted(self.deleted()), ["F1", "F2", "F3", "F5", "F6"])
+        self.assertIn("F4", self.live())                       # another sender's filter stays
+        self.assertIn("H1", self.live())
+
+    def test_bulk_protect_removes_the_filters_of_every_spelling_it_protects(self):
+        cleanup._filter("acc1", "deals+promo@shop.com", cleanup.TRASH_FILTER, "trash")
+        self.g.calls.clear()
+        self.db.on("SELECT key FROM unified.protected", [(S,)])
+        cleanup._protect_account({"id": "acc1", "email": "me@x.com"}, [S])
+        self.assertEqual(sorted(self.deleted()), ["F1", "F2", "F3", "F5"])
+
+    def test_block_and_keep_still_replace_only_the_exact_senders_filters(self):
+        cleanup._filter("acc1", "deals+promo@shop.com", cleanup.TRASH_FILTER, "trash")
+        self.g.calls.clear()
+        cleanup.sender_action({"addr": S, "action": "keep", "accounts": ["acc1"]})
+        self.assertNotIn("F5", self.deleted())
+
     def test_keep_and_reset_remove_every_kind(self):
         for act in ("keep", "reset"):
             self.setUp()
