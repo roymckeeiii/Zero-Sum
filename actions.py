@@ -2,22 +2,25 @@
 has mail from the sender, mirroring Inbox Zero's Newsletter status, a Gmail filter for future mail and a label change
 on existing mail), protection, the Quarantine tab, word plans and their preview. Unsubscribing uses RFC 8058 one-click
 POST when the sender supports it; other links are returned for the user to open, since this app never sends email."""
-import http.client, ipaddress, os, re, socket, ssl, threading, urllib.parse
+import http.client, ipaddress, re, socket, ssl, threading, urllib.parse
+from collections.abc import Iterable
+from typing import Any, Literal
 
+import ai
 from aisort import start_ai_sort, stop_automation
 from collector import BACKFILL_DAYS, collect_status, qs
-from core import ACC, POOL, db, gmail, gmail_list, label_id, log, new_id
+from core import ACC, POOL, db, env_number, gmail, gmail_list, label_id, log, new_id
 from gmailops import (ARCHIVE_FILTER, AUTOMATION_KINDS, BUSY_NOTE, FOREIGN_NOTE, MAX_BULK, NEVER_SPAM_FILTER, QUARANTINE,
                       STAR_FILTER, TRASH_FILTER, _ACTION, SenderBusy, _batch, _filter, _modify_existing, _sender_lock,
                       bulk_query, foreign_filters, held_note, held_start, inbox_parts, lookup_budget, lookups_account,
                       lookups_end, lookups_start, part_note, quarantine_archived, quarantine_left, remove_app_filters,
                       senders_of, unchecked_note)
-from guard import (SENDER, SENDER_KEY, frm, guard_sender, is_protected, keep_query, own_address, own_set, parse_protect_keys,
-                   protected_set, sender_addr)
-from inbox import meta
+from guard import (SENDER, SENDER_KEY, frm, guard_sender, is_protected, keep_query, list_field, own_address, own_set,
+                   parse_protect_keys, protected_set, sender_addr, text_field)
+from inbox import Item, meta
 
 
-def senders(q):
+def senders(q: dict[str, list[str]]) -> dict[str, Any]:
     days = max(7, min(int(q.get("days", ["90"])[0]), BACKFILL_DAYS or 36500))  # up to "all time"
     search = q.get("q", [""])[0].strip().lower()
     hide = q.get("hide", ["1"])[0] == "1"
@@ -32,12 +35,12 @@ def senders(q):
             "GROUP BY from_addr ORDER BY count(*) DESC LIMIT 400",
             (days, list(accs), search, f"%{search}%", f"%{search}%")).fetchall()
         addrs = [r[0] for r in rows]
-        status = {}
+        status: dict[str, dict[str, str]] = {}   # sender -> {account id: its Newsletter status}
         for acc, em, st in c.execute('SELECT "emailAccountId", lower(email), status::text FROM "Newsletter" '
                                      'WHERE lower(email) = ANY(%s) AND status IS NOT NULL AND "emailAccountId" = ANY(%s)',
                                      (addrs, list(accs))).fetchall():
             status.setdefault(em, {})[acc] = st
-    out = []
+    out: list[dict[str, Any]] = []
     for addr, name, dom, n, unread, inbox, last, acc_ids, has_unsub in rows:
         acc_ids = [a for a in acc_ids if a in accs]
         st = status.get(addr, {})
@@ -52,7 +55,7 @@ def senders(q):
     return {"senders": out, "collect": collect_status(), "protected": sorted(protset), "protectPending": protect_pending_list()}
 
 
-def sender_accounts(addr):
+def sender_accounts(addr: str) -> list[str]:
     """The linked accounts (ACC) that know this sender locally: mail from addr in the collected history (unified.msg),
     a message whose sender was read from Gmail (unified.sender_seen: mail the back-fill has not reached yet, read by an
     earlier action or preview), or a filter on record for it (unified.filter: Delete and Block drop the sender's
@@ -68,10 +71,10 @@ def sender_accounts(addr):
         ids += [r[0] for r in c.execute("SELECT DISTINCT account_id FROM unified.filter WHERE addr = %s",
                                         (addr,)).fetchall()]
     order = {a: k for k, a in enumerate(live)}   # the accounts' own order, whichever table named them first
-    return sorted((a for a in dict.fromkeys(ids) if a in order), key=order.get)
+    return sorted((a for a in dict.fromkeys(ids) if a in order), key=order.__getitem__)
 
 
-def _newsletter(c, acc_id, addr, status):
+def _newsletter(c: Any, acc_id: str, addr: str, status: str) -> None:
     c.execute('INSERT INTO "Newsletter" (id, "updatedAt", email, status, "emailAccountId") '
               'VALUES (%s, now(), %s, %s::"NewsletterStatus", %s) ON CONFLICT (email, "emailAccountId") '
               'DO UPDATE SET status = EXCLUDED.status, "updatedAt" = now()', (new_id(), addr, status, acc_id))
@@ -79,11 +82,12 @@ def _newsletter(c, acc_id, addr, status):
 
 # DEFAULT - Roy may change: tries before a pending protection is given up on (shown as "gave up" on the Cleanup tab;
 # protecting the sender again starts over). Retries back off: 15 min, then 30, 60, ... up to 16 h apart.
-PROTECT_TRIES = int(os.environ.get("PROTECT_TRIES", "8"))
-_BULK, _BULK_LOCK = {}, threading.Lock()   # (key, account id) -> how many running protects in this process own it
+PROTECT_TRIES = env_number("PROTECT_TRIES", 8, 0, 100)
+_BULK_LOCK = threading.Lock()
+_BULK: dict[tuple[str, str], int] = {}   # (key, account id) -> how many running protects in this process own it
 
 
-def _pending(key, acc_id, error=None, fresh=False, only_if_there=False):
+def _pending(key: str, acc_id: str, error: object = None, fresh: bool = False, only_if_there: bool = False) -> None:
     """unified.protect_pending: the Gmail side of a protection still to do in an account (error: why not yet), or done
     (error None). Retried by retry_protect, backing off, up to PROTECT_TRIES times, so a failed or interrupted filter
     removal cannot leave Zero Sum's own Trash or archive filter running in Gmail. `fresh`: a new request by the person
@@ -104,16 +108,16 @@ def _pending(key, acc_id, error=None, fresh=False, only_if_there=False):
 class _Owning:
     """Marks (key, account) pairs as being worked on by a protect in this process, so retry_protect leaves them."""
 
-    def __init__(self, pairs):
+    def __init__(self, pairs: Iterable[tuple[str, str]]) -> None:
         self.pairs = list(pairs)
 
-    def __enter__(self):
+    def __enter__(self) -> "_Owning":
         with _BULK_LOCK:
             for p in self.pairs:
                 _BULK[p] = _BULK.get(p, 0) + 1
         return self
 
-    def __exit__(self, *a):
+    def __exit__(self, *a: object) -> Literal[False]:
         with _BULK_LOCK:
             for p in self.pairs:
                 _BULK[p] -= 1
@@ -122,19 +126,20 @@ class _Owning:
         return False
 
 
-def _protect_account(acc, keys):
+def _protect_account(acc: dict[str, Any], keys: Iterable[str]) -> tuple[int, int, list[str], list[tuple[str, str]]]:
     """The Gmail side of protecting `keys` in one account: drop the filters Zero Sum itself made for them (Trash,
     archive, quarantine) and add "never send to Spam". Each sender on its own: one failing does not stop the others,
     and what fails stays pending. Returns (done, cleared, busy, failed)."""
     done = cleared = 0
-    busy, failed = [], []
+    busy: list[str] = []
+    failed: list[tuple[str, str]] = []   # (sender, why)
     for k in keys:   # per sender, under its lock: an action running on it finishes first, or k is left for later
         try:
             with _sender_lock(acc["id"], k):
                 if k not in protected_set():   # unprotected (and perhaps blocked) since this run began: hands off
                     _pending(k, acc["id"])
                     continue
-                cleared += remove_app_filters(acc["id"], k)
+                cleared += remove_app_filters(acc["id"], k, same_mailbox=True)
                 _filter(acc["id"], k, NEVER_SPAM_FILTER, "never_spam", source="protect")
             done += 1
             _pending(k, acc["id"])
@@ -147,7 +152,7 @@ def _protect_account(acc, keys):
     return done, cleared, busy, failed
 
 
-def _protect_in_gmail(keys, accounts=None):
+def _protect_in_gmail(keys: list[str], accounts: list[dict[str, Any]] | None = None) -> None:
     """For a bulk protect, in the background: _protect_account in every account. The protection itself is already in
     the database, and every (sender, account) is on record as pending first, so a restart midway loses nothing."""
     accounts = accounts or ACC.list()
@@ -155,7 +160,7 @@ def _protect_in_gmail(keys, accounts=None):
         for acc in accounts:
             done, cleared, busy, failed = _protect_account(acc, keys)
             try:
-                left = foreign_filters(acc["id"], keys)
+                left = foreign_filters(acc["id"], keys, same_mailbox=True)
             except Exception as e:  # noqa: BLE001
                 left = 0
                 failed.append(("(filter check)", str(e)[:200]))
@@ -169,13 +174,13 @@ def _protect_in_gmail(keys, accounts=None):
                     f"later: " + "; ".join(f"{k}: {e}" for k, e in failed[:5]), acc["email"])
 
 
-def _due(attempts, age_s):
+def _due(attempts: int, age_s: float) -> bool:
     """Is a pending protection due for another try? Never after PROTECT_TRIES; otherwise 15 minutes after the last
     change, doubling with each failed try (at most 16 hours)."""
     return attempts < PROTECT_TRIES and age_s >= 15 * 60 * 2 ** min(attempts, 6)
 
 
-def retry_protect():
+def retry_protect() -> None:
     """Every collector run (and at start): finish the Gmail side of protections that failed or were interrupted, as they
     come due (_due). A sender unprotected since, or an account no longer linked, is dropped from the list, and pairs a
     protect in this process is still working on are left to it."""
@@ -185,7 +190,7 @@ def retry_protect():
     if not rows:
         return
     prot, accs = protected_set(), {a["id"]: a for a in ACC.list()}
-    by_acc = {}
+    by_acc: dict[str, list[str]] = {}
     for key, acc_id, attempts, age in rows:
         if key not in prot or acc_id not in accs:
             _pending(key, acc_id)
@@ -195,7 +200,7 @@ def retry_protect():
         _protect_in_gmail(keys, [accs[acc_id]])
 
 
-def protect_pending_list():
+def protect_pending_list() -> list[dict[str, Any]]:
     """What retry_protect still has to do, and what it gave up on, for the Cleanup tab."""
     names = {a["id"]: a["email"] for a in ACC.list()}
     with db() as c:
@@ -204,7 +209,7 @@ def protect_pending_list():
                     "SELECT key, account_id, error, attempts FROM unified.protect_pending ORDER BY key LIMIT 50").fetchall()]
 
 
-def protect_many(d):
+def protect_many(d: dict[str, Any]) -> dict[str, Any]:
     """Protect a pasted list of senders at once (e.g. a keep-list carried over from another tool). They are protected
     here immediately, so no cleanup action can touch them; the Gmail filters follow in the background."""
     keys, rejected = parse_protect_keys(d.get("text"))
@@ -226,20 +231,20 @@ def protect_many(d):
     return {"ok": True, "protected": len(keys), "rejected": rejected[:50]}
 
 
-def protected_list(q=None):
+def protected_list(q: object = None) -> list[dict[str, Any]]:
     with db() as c:
         return [{"key": k, "at": a.isoformat()} for k, a in c.execute(
             "SELECT key, created_at FROM unified.protected ORDER BY key").fetchall()]
 
 
-def _archive_existing(acc_id, addr, keep=None):
-    n = _modify_existing(acc_id, sender_query("archive", addr, keep), remove=["INBOX"], sender=addr)
+def _archive_existing(acc_id: str, addr: str, keep: str | None = None) -> int:
+    n = _modify_existing(acc_id, _existing("archive", addr, keep), remove=["INBOX"], sender=addr)
     with db() as c:
         c.execute("UPDATE unified.msg SET inbox = false WHERE account_id = %s AND from_addr = %s", (acc_id, addr))
     return n
 
 
-def _drop_rows(acc_id, addr):
+def _drop_rows(acc_id: str, addr: str) -> None:
     """Forget the sender's local history in this account after its mail was cleared, unless the run left some of it
     for "run it again" (senders not looked up yet): the rows are what lets the next run find this account."""
     if (getattr(_ACTION, "held", None) or {}).get("unchecked"):
@@ -252,12 +257,13 @@ class _Pinned(http.client.HTTPSConnection):
     """HTTPS to one already-checked IP address, with the certificate still verified for the host name: the name
     cannot be re-resolved to somewhere else between the check and the connection."""
 
-    def __init__(self, host, ip, timeout):
-        super().__init__(host, 443, timeout=timeout, context=ssl.create_default_context())
+    def __init__(self, host: str, ip: str, timeout: float) -> None:
+        self._ctx = ssl.create_default_context()
+        super().__init__(host, 443, timeout=timeout, context=self._ctx)
         self._ip = ip
 
-    def connect(self):
-        self.sock = self._context.wrap_socket(socket.create_connection((self._ip, 443), self.timeout),
+    def connect(self) -> None:
+        self.sock = self._ctx.wrap_socket(socket.create_connection((self._ip, 443), self.timeout),
                                               server_hostname=self.host)
 
 
@@ -270,11 +276,11 @@ _REFUSED_V6 = [ipaddress.ip_network(n) for n in (
 )]
 
 
-def _private_ip(ip):
+def _private_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Is this address one an unsubscribe POST must not reach? Not public, multicast, or an IPv6 address that stands
     for a private IPv4 one (mapped, NAT64, 6to4, Teredo) or that a network may route internally (local-use NAT64,
     IPv4-compatible, IPv4-translated, site-local): Python's is_global calls some of those global."""
-    if ip.version == 6:
+    if isinstance(ip, ipaddress.IPv6Address):
         if any(ip in n for n in _REFUSED_V6):
             return True
         inner = [ip.ipv4_mapped, ip.sixtofour, ip.teredo[1] if ip.teredo else None,
@@ -286,7 +292,7 @@ def _private_ip(ip):
     return not ip.is_global or ip.is_multicast
 
 
-def unsub_target(url):
+def unsub_target(url: object) -> tuple[str, str, str]:
     """(host, ip, path) for a one-click unsubscribe URL, or ValueError. The URL comes from a stranger's email header,
     so it may only lead out to the public internet: https, port 443, no credentials, and every address the host
     resolves to must be public (not loopback, private, link-local, cloud metadata, or otherwise reserved)."""
@@ -295,7 +301,7 @@ def unsub_target(url):
         raise ValueError("unsubscribe link is not a plain https address")
     host = u.hostname.lower().rstrip(".")
     try:
-        ips = {ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+        ips = {ipaddress.ip_address(str(i[4][0]).split("%")[0]) for i in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
     except (OSError, ValueError):
         raise ValueError("unsubscribe host does not resolve") from None
     for ip in ips:
@@ -307,7 +313,7 @@ def unsub_target(url):
     return host, str(ip), (u.path or "/") + (f"?{u.query}" if u.query else "")
 
 
-def _one_click(url):
+def _one_click(url: object) -> bool:
     """RFC 8058 one-click unsubscribe: one POST, to a public https address only (unsub_target), never following a
     redirect, 10 seconds at most. True only on a 2xx answer; anything else leaves the link for the user to open."""
     try:
@@ -324,7 +330,7 @@ def _one_click(url):
         return False
 
 
-SHOW = int(os.environ.get("QUARANTINE_SHOW", "600"))  # messages per account listed with details on the Quarantine tab
+SHOW = env_number("QUARANTINE_SHOW", 600, 0, 10000)  # messages per account listed with details on the Quarantine tab
 # actions that remove mail from view: refused for protected senders
 DESTRUCTIVE = {"unsubscribe", "unsub_archive", "unsub_quarantine", "unsub_delete", "autoarchive", "archive",
                "quarantine", "delete", "block", "spam"}
@@ -344,7 +350,7 @@ EXISTING = {"unsub_delete": "-in:trash", "delete": "-in:trash", "block": "-in:tr
 INBOX_SPLIT = {"quarantine", "unsub_quarantine", "spam"}
 
 
-def sender_query(act, addr, kq=None):
+def sender_query(act: str, addr: str, kq: str | None = None) -> str | None:
     """The search for the existing mail a sender action changes (None: the action changes no existing mail).
     `kq` (keep words) leaves the kept subjects out of a destructive action."""
     if act not in EXISTING:
@@ -352,14 +358,31 @@ def sender_query(act, addr, kq=None):
     return f"{frm(addr)} {EXISTING[act]}" + (f" -{kq}" if kq and act in DESTRUCTIVE else "")
 
 
-def kept_query(addr, kq):
+def _existing(act: str, addr: str, kq: str | None = None) -> str:
+    """sender_query for an action that changes existing mail; ValueError for one that changes none."""
+    query = sender_query(act, addr, kq)
+    if query is None:
+        raise ValueError(f"{act} changes no existing mail")
+    return query
+
+
+def kept_query(addr: str, kq: str) -> str:
     """The kept part of a destructive action with keep words: starred now (and, by filter, in future)."""
     return f"{frm(addr)} {kq} -is:starred -in:trash"
 
 
-def sender_action(d):
-    addr, act = (d.get("addr") or "").strip().lower(), d.get("action")
-    if act not in ACTIONS:
+def chosen_accounts(d: dict[str, Any]) -> set[str] | None:
+    """The account ids a request's "accounts" names (a list of ids), or None when it names none (every account).
+    Read before anything is changed, so a bad list is refused first."""
+    chosen = list_field(d.get("accounts"), "accounts")
+    if any(not isinstance(a, str) for a in chosen):
+        raise ValueError("bad accounts: expected account ids")
+    return set(chosen) or None
+
+
+def sender_action(d: dict[str, Any]) -> dict[str, Any]:
+    addr, act = text_field(d.get("addr"), "sender address").strip().lower(), d.get("action")
+    if not isinstance(act, str) or act not in ACTIONS:
         raise ValueError("bad sender action")
     if act in ("protect", "unprotect"):
         if len(addr) > 254 or not SENDER_KEY.fullmatch(addr):
@@ -371,20 +394,21 @@ def sender_action(d):
                 c.execute("DELETE FROM unified.protected WHERE key = %s", (addr,))
                 c.execute("DELETE FROM unified.protect_pending WHERE key = %s", (addr,))
         cleared = left = 0
-        busy, failed = [], []
+        busy: list[str] = []
+        failed: list[str] = []
         if act == "protect":
             stop_automation(addr)
         for acc in ACC.list():
             try:
                 with _sender_lock(acc["id"], addr):
                     if act == "protect":  # what was set up before the protection must stop moving its mail: Trash,
-                        cleared += remove_app_filters(acc["id"], addr)   # archive and quarantine filters alike
+                        cleared += remove_app_filters(acc["id"], addr, same_mailbox=True)   # archive and quarantine filters alike
                         _filter(acc["id"], addr, NEVER_SPAM_FILTER, "never_spam", source="protect")
                     else:
                         remove_app_filters(acc["id"], addr, kinds=("never_spam",), exact=True)
                 if act == "protect":
                     _pending(addr, acc["id"])
-                    left += foreign_filters(acc["id"], addr)
+                    left += foreign_filters(acc["id"], addr, same_mailbox=True)
             except SenderBusy:
                 busy.append(acc["email"])
                 if act == "protect":
@@ -420,6 +444,7 @@ def sender_action(d):
     if act in DESTRUCTIVE and own_address(addr):
         raise PermissionError(f"{addr} is one of your own accounts: its mail is never cleaned up")
     kq = keep_query(d.get("keep")) if act in DESTRUCTIVE else None
+    chosen = chosen_accounts(d)
     _ACTION.note = f"{act} {addr}"
     if act in ("keep", "reset"):
         stop_automation(addr)
@@ -429,9 +454,10 @@ def sender_action(d):
         unsub = {a: (u, p) for a, u, p in c.execute(
             "SELECT DISTINCT ON (account_id) account_id, unsub, unsub_post FROM unified.msg "
             "WHERE from_addr = %s AND unsub IS NOT NULL ORDER BY account_id, ts DESC", (addr,)).fetchall()}
-    if d.get("accounts"):
-        acc_ids = [a for a in acc_ids if a in set(d["accounts"])]
-    results, manual = [], []
+    if chosen:
+        acc_ids = [a for a in acc_ids if a in chosen]
+    results: list[dict[str, Any]] = []
+    manual: list[dict[str, str]] = []   # unsubscribe links the person opens
     lookups_start()
     for k, a in enumerate(acc_ids):
         em = a
@@ -441,7 +467,7 @@ def sender_action(d):
             em = ACC.email(a)   # inside the try: an account unlinked meanwhile fails only its own row
             # the old filters go and the new ones come as one step: another action on this sender waits
             with _sender_lock(a, addr):
-                note = []
+                note: list[str] = []
                 if act in FILTERING:  # a new action replaces the sender's earlier filters, it does not stack on them
                     remove_app_filters(a, addr)
                 if act in UNSUB:  # the unsubscribe part; what happens to their mail follows below
@@ -455,14 +481,14 @@ def sender_action(d):
                         note.append("no unsubscribe link" + ("" if act != "unsubscribe" else ": use Block or Quarantine"))
                 if act == "unsub_delete":  # and clear it out: Trash now, future mail straight to Trash
                     _filter(a, addr, TRASH_FILTER, "trash", keep=kq, source=act)
-                    note.append(f"{_modify_existing(a, sender_query(act, addr, kq), add=['TRASH'], sender=addr)} moved to Trash, "
+                    note.append(f"{_modify_existing(a, _existing(act, addr, kq), add=['TRASH'], sender=addr)} moved to Trash, "
                                 "future mail goes to Trash")
                     if not kq:
                         _drop_rows(a, addr)
                 if act in ("quarantine", "unsub_quarantine"):  # held for review on the Quarantine tab, now and in future
                     lid = label_id(a, QUARANTINE)
                     _filter(a, addr, {"addLabelIds": [lid], "removeLabelIds": ["INBOX"]}, "quarantine", keep=kq, source=act)
-                    n = _modify_existing(a, sender_query(act, addr, kq), add=[lid],
+                    n = _modify_existing(a, _existing(act, addr, kq), add=[lid],
                                          remove=["INBOX"], sender=addr)  # every folder, every year
                     note.append(f"filter added, {n} moved to {QUARANTINE}")
                     with db() as c:
@@ -473,17 +499,17 @@ def sender_action(d):
                 elif act == "archive":
                     note.append(f"{_archive_existing(a, addr, kq)} archived")
                 elif act == "delete":
-                    note.append(f"{_modify_existing(a, sender_query(act, addr, kq), add=['TRASH'], sender=addr)} moved to Trash")
+                    note.append(f"{_modify_existing(a, _existing(act, addr, kq), add=['TRASH'], sender=addr)} moved to Trash")
                     if not kq:
                         _drop_rows(a, addr)
                 elif act == "block":
                     _filter(a, addr, TRASH_FILTER, "trash", keep=kq, source=act)
                     note.append(f"filter added (future mail goes to Trash), "
-                                f"{_modify_existing(a, sender_query(act, addr, kq), add=['TRASH'], sender=addr)} moved to Trash")
+                                f"{_modify_existing(a, _existing(act, addr, kq), add=['TRASH'], sender=addr)} moved to Trash")
                     if not kq:
                         _drop_rows(a, addr)
                 elif act == "spam":
-                    note.append(f"{_modify_existing(a, sender_query(act, addr, kq), add=['SPAM'], remove=['INBOX'], sender=addr)} "
+                    note.append(f"{_modify_existing(a, _existing(act, addr, kq), add=['SPAM'], remove=['INBOX'], sender=addr)} "
                                 "reported as spam")
                     if not kq:
                         _drop_rows(a, addr)
@@ -496,10 +522,10 @@ def sender_action(d):
                         note.append(FOREIGN_NOTE.format(n=left))
                 elif act == "star":
                     _filter(a, addr, STAR_FILTER, "star", source=act)
-                    note.append(f"filter added, {_modify_existing(a, sender_query(act, addr), add=['STARRED'], sender=addr)} starred")
+                    note.append(f"filter added, {_modify_existing(a, _existing(act, addr), add=['STARRED'], sender=addr)} starred")
                 elif act == "unstar":
                     remove_app_filters(a, addr, kinds=("star",), exact=True)
-                    note.append(f"filter removed, {_modify_existing(a, sender_query(act, addr), remove=['STARRED'], sender=addr)} unstarred")
+                    note.append(f"filter removed, {_modify_existing(a, _existing(act, addr), remove=['STARRED'], sender=addr)} unstarred")
                 if kq and act in DESTRUCTIVE:  # the kept ones: starred now and in future, so they stand out
                     _filter(a, addr, STAR_FILTER, "keep_star", query=kq, source=act)
                     note.append(f"{_modify_existing(a, kept_query(addr, kq), add=['STARRED'], sender=addr)} kept and starred")
@@ -525,15 +551,16 @@ def sender_action(d):
     return {"results": results, "manual": manual, "partial": partial}
 
 
-def _qlabel(acc_id):
+def _qlabel(acc_id: str) -> str | None:
     return label_id(acc_id, QUARANTINE, create=False)
 
 
-def quarantine_list(q=None):
+def quarantine_list(q: object = None) -> dict[str, Any]:
     """Everything carrying the Quarantine label in every account, newest first, grouped by sender."""
-    errors, totals = [], {}
+    errors: list[dict[str, str]] = []
+    totals: dict[str, int] = {}   # account id -> messages in Quarantine
 
-    def ids(a):
+    def ids(a: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
         try:
             lid = _qlabel(a["id"])
             if not lid:
@@ -545,14 +572,14 @@ def quarantine_list(q=None):
             errors.append({"email": a["email"], "error": str(e)[:200]})
             return []
 
-    def safe(p):
+    def safe(p: tuple[dict[str, Any], str]) -> Item | None:
         try:
             return meta(*p)
         except Exception:  # noqa: BLE001
             return None
     pairs = [p for lst in POOL.map(ids, ACC.list()) for p in lst]
     items = sorted((i for i in POOL.map(safe, pairs) if i), key=lambda i: -i["ts"])
-    groups = {}
+    groups: dict[str, dict[str, Any]] = {}
     for it in items:
         g = groups.setdefault(it["fromAddr"].lower(), {"addr": it["fromAddr"].lower(), "name": it["from"], "items": [],
                                                         "accounts": {}})
@@ -568,10 +595,10 @@ def quarantine_list(q=None):
     return {"label": QUARANTINE, "total": sum(totals.values()), "shown": len(items), "senders": senders, "errors": errors}
 
 
-def quarantine_count(q=None):
+def quarantine_count(q: object = None) -> dict[str, int]:
     """How much is in Quarantine over every account, for the tab's badge: one label read per account (messagesTotal),
     never the listing the tab itself makes (every id, then details for SHOW messages per account)."""
-    def one(a):
+    def one(a: dict[str, Any]) -> int:
         try:
             lid = _qlabel(a["id"])
             return int(gmail(a["id"], f"/labels/{lid}").get("messagesTotal") or 0) if lid else 0
@@ -583,18 +610,18 @@ def quarantine_count(q=None):
 QACTIONS = {"delete": "moved to Trash", "archive": "archived (label removed)", "release": "back in the inbox"}
 
 
-def quarantine_action(d):
+def quarantine_action(d: dict[str, Any]) -> dict[str, Any]:
     """delete / archive / release quarantined mail: chosen messages (items), one sender (sender), or all (all=true).
     Releasing a sender also removes its quarantine filter, so new mail reaches the inbox again."""
     act = d.get("action")
-    if act not in QACTIONS:
+    if not isinstance(act, str) or act not in QACTIONS:
         raise ValueError("bad quarantine action")
-    sender = (d.get("sender") or "").strip().lower()
+    sender = text_field(d.get("sender"), "sender").strip().lower()
     if sender:
         sender = sender_addr(sender)  # it goes into a Gmail search: an address, never a query
     if act == "delete" and sender:
         guard_sender(sender)
-    chosen = {}
+    chosen: dict[str, list[str]] = {}   # account id -> the ticked message ids
     items = d.get("items") or []
     for it in items if isinstance(items, list) else []:   # anything not {account: str, id: hex} is left out
         if isinstance(it, dict) and isinstance(it.get("account"), str) and isinstance(it.get("id"), str) \
@@ -603,7 +630,7 @@ def quarantine_action(d):
     if not (chosen or sender or d.get("all")):
         raise ValueError("choose messages, a sender, or all")
     _ACTION.note = f"quarantine {act}" + (f" {sender}" if sender else " (all)" if d.get("all") else " (chosen)")
-    results = []
+    results: list[dict[str, Any]] = []
     lookups_start()
     accounts = ACC.list()
     unknown = sum(len(set(v)) for k, v in chosen.items() if k not in {a["id"] for a in accounts})
@@ -617,7 +644,7 @@ def quarantine_action(d):
             refused = 0
             if chosen:  # what the page sent is only a request: act on a message only if Gmail says it is in Quarantine
                 want = list(dict.fromkeys(chosen[a["id"]]))
-                held = set()
+                held: set[str] = set()
                 if lid:
                     held = {m["id"] for m in gmail_list(a["id"], f"/messages?labelIds={lid}", "messages", MAX_BULK)}
                 ids = [i for i in want if i in held]
@@ -627,13 +654,14 @@ def quarantine_action(d):
             else:
                 query = f"/messages?labelIds={lid}" + (f"&q={urllib.parse.quote(frm(sender))}" if sender else "")
                 ids = [m["id"] for m in gmail_list(a["id"], query, "messages", MAX_BULK)]
-            if not ids:
+            if not ids or not lid:   # (with no label, nothing is in Quarantine: ids is empty)
                 if refused:
                     results.append({"email": a["email"], "ok": False,
                                     "note": f"0 {QACTIONS[act]}; {refused} not in {QUARANTINE}, left alone"})
                 continue
             add = {"delete": ["TRASH"], "archive": [], "release": ["INBOX"]}[act]
-            senders, left, other, unchecked = None, 0, 0, 0
+            senders: set[str] | None = None
+            left = other = unchecked = 0
             if act == "delete" or sender:
                 who = senders_of(a["id"], ids, lookup_budget())
                 looked = [i for i in ids if i in who]   # the rest waits for another run (BULK_LOOKUPS)
@@ -644,9 +672,11 @@ def quarantine_action(d):
             if act == "delete":  # "all", ticked messages and one sender alike: every message's real sender is
                 # looked up, and protected, own and unknown ones stay in Quarantine
                 prot, own = protected_set(), own_set()
-                ok = [i for i in ids if who.get(i) and not own_address(who[i], own) and not is_protected(who[i], prot)]
-                left, ids, senders = len(ids) - len(ok), ok, {who[i] for i in ok}
-            acted = []
+                known = {i: w for i in ids if (w := who.get(i))}
+                ok = [i for i in ids if i in known and not own_address(known[i], own)
+                      and not is_protected(known[i], prot)]
+                left, ids, senders = len(ids) - len(ok), ok, {known[i] for i in ok}
+            acted: list[str] = []
             stay = quarantine_archived(a["id"], ids) if act == "release" else set()
             if stay:   # Release returns to the inbox only what was in it: mail quarantined from the archive stays archived
                 back = [i for i in ids if i not in stay]
@@ -680,9 +710,8 @@ def quarantine_action(d):
         except Exception as e:  # noqa: BLE001
             results.append({"email": a["email"], "ok": False, "note": str(e)[:200]})
     if act == "release" and sender:
-        accounts = sender_accounts(sender)
         with db() as c:
-            for acc in accounts:
+            for acc in sender_accounts(sender):
                 c.execute('UPDATE "Newsletter" SET status = NULL, "updatedAt" = now() '
                           'WHERE lower(email) = %s AND "emailAccountId" = %s AND status::text = \'AUTO_ARCHIVED\'',
                           (sender, acc))
@@ -695,13 +724,20 @@ def quarantine_action(d):
 PLAN_ACTIONS = ("keep", "archive", "quarantine", "delete")
 
 
-def _plan_action(acc_id, addr, action, crit_extra, query_extra, lid):
-    """One group of a plan: a Gmail filter for future mail + the same change on existing mail. Returns a note."""
+def _plan_action(acc_id: str, addr: str, action: str, crit_extra: dict[str, str], query_extra: str,
+                 lid: str | None) -> int:
+    """One group of a plan: a Gmail filter for future mail + the same change on existing mail. Returns the count.
+    `lid`: the Quarantine label's id, which the caller always has for a quarantine group."""
+    filt: dict[str, list[str]]
+    add: list[str]
+    rem: list[str]
     if action == "keep":  # stays in the inbox, starred so it stands out
         filt, add, rem = STAR_FILTER, ["STARRED"], []
     elif action == "archive":
         filt, add, rem = ARCHIVE_FILTER, [], ["INBOX"]
     elif action == "quarantine":
+        if lid is None:   # never send Gmail a null label id
+            raise ValueError("quarantine needs the Quarantine label's id")
         filt, add, rem = {"addLabelIds": [lid], "removeLabelIds": ["INBOX"]}, [lid], ["INBOX"]
     else:  # delete
         filt, add, rem = TRASH_FILTER, ["TRASH"], []
@@ -714,16 +750,19 @@ PLAN_EXISTING = {"keep": "-is:starred -in:trash -in:spam", "archive": "in:inbox"
                  "quarantine": f"-in:trash -in:spam -label:{QUARANTINE}", "delete": "-in:trash"}
 
 
-def plan_query(addr, action, query_extra):
+def plan_query(addr: str, action: str, query_extra: str) -> str:
     """The search for the existing mail one group of a plan changes (shared by apply_plan and preview)."""
     return " ".join(x for x in (frm(addr), query_extra.strip(), PLAN_EXISTING[action]) if x)
 
 
-def plan_input(d):
+def plan_input(d: dict[str, Any]) -> tuple[str, list[dict[str, str]], str]:
     """(addr, groups, default) from a plan request, validated: groups = [{"label", "kq", "action"}]."""
     addr = sender_addr(d.get("addr"))
-    groups = []
-    raw_groups = [g for g in (d.get("groups") or []) if any(str(w).strip() for w in (g.get("words") or []))]
+    groups: list[dict[str, str]] = []
+    if any(not isinstance(g, dict) for g in list_field(d.get("groups"), "groups")):
+        raise ValueError("bad groups: each must be an object")
+    raw_groups = [g for g in list_field(d.get("groups"), "groups")
+                  if any(str(w).strip() for w in list_field(g.get("words"), "group words"))]
     if len(raw_groups) > 6:  # refused, not cut: a dropped "keep" group would hand its mail to the default action
         raise ValueError("at most 6 groups in a plan")
     for g in raw_groups:
@@ -731,13 +770,15 @@ def plan_input(d):
         if not kq or g.get("action") not in PLAN_ACTIONS:
             raise ValueError(f"group {str(g.get('label') or '?')[:40]!r} has no usable words or a bad action")
         groups.append({"label": str(g.get("label") or "")[:40], "kq": kq, "action": g["action"]})
-    return addr, groups, d.get("default") if d.get("default") in PLAN_ACTIONS else "keep"
+    default = d.get("default")
+    return addr, groups, default if isinstance(default, str) and default in PLAN_ACTIONS else "keep"
 
 
-def plan_steps(groups, default):
+def plan_steps(groups: list[dict[str, str]], default: str) -> list[tuple[str, str, dict[str, str], str]]:
     """A word plan as ordered steps [(label, action, filter criteria, search)]: a group only takes mail no earlier
     group matched, and the default takes what no group matched (nothing, when the default is keep)."""
-    steps, earlier = [], []
+    steps: list[tuple[str, str, dict[str, str], str]] = []
+    earlier: list[str] = []
     for g in groups:
         crit = {"query": g["kq"], **({"negatedQuery": " OR ".join(earlier)} if earlier else {})}
         steps.append((g["label"] or g["action"], g["action"], crit, g["kq"] + "".join(f" -{k}" for k in earlier)))
@@ -748,13 +789,13 @@ def plan_steps(groups, default):
     return steps
 
 
-PREVIEW_MAX = int(os.environ.get("PREVIEW_MAX", "20000"))  # a preview counts up to this many per account and step
+PREVIEW_MAX = env_number("PREVIEW_MAX", 20000, 1, 1000000)  # a preview counts up to this many per account and step
 # Most message senders one preview reads from Gmail (one messages.get each) for mail the local history does not have
 # yet; the rest is reported as "up to". DEFAULT - Roy may change: 100 (about 10 s of one account's quota)
-PREVIEW_LOOKUPS = int(os.environ.get("PREVIEW_LOOKUPS", "100"))
+PREVIEW_LOOKUPS = env_number("PREVIEW_LOOKUPS", 100, 0, 10000)
 
 
-def preview(d):
+def preview(d: dict[str, Any]) -> dict[str, Any]:
     """What a sender action ({addr, action, keep}) or a word plan ({addr, groups, default}) would change, per account
     and in total: counted in Gmail with the very searches the action runs (all folders, all years), not from the
     recent local window. Nothing is changed. A count that reaches PREVIEW_MAX is reported as capped ("or more").
@@ -767,18 +808,20 @@ def preview(d):
         destructive = any(action != "keep" for _, action, _ in steps)
     else:
         addr, act = sender_addr(d.get("addr")), d.get("action")
-        if act not in ACTIONS or act in ("protect", "unprotect"):
+        if not isinstance(act, str) or act not in ACTIONS or act in ("protect", "unprotect"):
             raise ValueError("bad sender action")
         destructive = act in DESTRUCTIVE
         kq = keep_query(d.get("keep")) if destructive else None
-        steps = [(act, act, sender_query(act, addr, kq))] if sender_query(act, addr, kq) else []
+        query = sender_query(act, addr, kq)
+        steps = [(act, act, query)] if query else []
         if kq:
             steps.append(("kept and starred", "keep", kept_query(addr, kq)))
+    chosen = chosen_accounts(d)
     if destructive:
         guard_sender(addr)
     acc_ids = sender_accounts(addr)
-    if d.get("accounts"):
-        acc_ids = [a for a in acc_ids if a in set(d["accounts"])]
+    if chosen:
+        acc_ids = [a for a in acc_ids if a in chosen]
 
     # a step that takes mail out of view changes only mail really from addr (_modify_existing): counted the same way
     exact = {query for _, action, query in steps if action not in ("keep", "star", "unstar")}
@@ -787,13 +830,13 @@ def preview(d):
 
     left, left_lock = [PREVIEW_LOOKUPS], threading.Lock()
 
-    def budget(n):  # shared by every account and step of this preview
+    def budget(n: int) -> int:  # shared by every account and step of this preview
         with left_lock:
             k = min(n, left[0])
             left[0] -= k
             return k
 
-    def count(job):
+    def count(job: tuple[str, str]) -> dict[str, Any]:
         a, query = job
         try:
             n = unchecked = 0
@@ -812,7 +855,7 @@ def preview(d):
             return {"error": str(e)[:200]}
     jobs = [(a, query) for _, _, query in steps for a in acc_ids]
     counts = dict(zip(jobs, POOL.map(count, jobs)))
-    out = []
+    out: list[dict[str, Any]] = []
     for label, action, query in steps:
         names = {x["id"]: x["email"] for x in ACC.list()}
         per = [{"id": a, "email": names.get(a, a), **counts[(a, query)]} for a in acc_ids]
@@ -823,7 +866,7 @@ def preview(d):
     return {"addr": addr, "accounts": len(acc_ids), "steps": out, "max": MAX_BULK}
 
 
-def apply_plan(d):
+def apply_plan(d: dict[str, Any]) -> dict[str, Any]:
     """Apply a multi-group plan to a sender in every account that gets its mail:
     groups = [{"label", "words": [...], "action": keep|archive|quarantine|delete}] (first matching group wins, by subject),
     default = action for everything that matches no group (keep = leave it alone)."""
@@ -835,10 +878,10 @@ def apply_plan(d):
     if destructive - {"keep"} and own_address(addr):
         raise PermissionError(f"{addr} is one of your own accounts: its mail is never cleaned up")
     if d.get("mode") == "ai":  # AI sort: each email judged by the rule, now (background) and every collector run
-        rule = re.sub(r"\s+", " ", str(d.get("rule") or ""))[:400]
+        rule = ai.clean_rule(text_field(d.get("rule"), "rule"))
         if not rule:
             raise ValueError("write what to keep first")
-        stale = []
+        stale: list[str] = []
         for acc in ACC.list():  # an older Trash or archive filter would move new mail before the AI ever judged it
             try:
                 with _sender_lock(acc["id"], addr):   # not while another action is replacing them
@@ -864,7 +907,7 @@ def apply_plan(d):
                                         "again to remove them" if stale else "")}]}
     stop_automation(addr)  # a word plan replaces an earlier AI sort
     acc_ids = sender_accounts(addr)
-    results = []
+    results: list[dict[str, Any]] = []
     lookups_start()
     for k, a in enumerate(acc_ids):
         em = a
@@ -872,7 +915,7 @@ def apply_plan(d):
         try:
             em = ACC.email(a)
             lid = label_id(a, QUARANTINE) if "quarantine" in destructive else None
-            notes = []
+            notes: list[str] = []
             held_start()
             with _sender_lock(a, addr):   # replaced as one step: another action on this sender waits
                 remove_app_filters(a, addr)  # a re-applied plan replaces the old one's filters (every kind), not adds to them

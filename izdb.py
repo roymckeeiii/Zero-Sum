@@ -9,6 +9,7 @@ When SQL elsewhere starts using another upstream column, add it here first (a te
 table names). Standard library only: tools/check_upstream.py imports this without the app's dependencies.
 """
 import re
+from typing import Any
 
 # Rule and Action columns copied from the master account to the others (rulesync.py)
 RULE_FIELDS = ["name", "instructions", "automate", "runOnThreads", "body", "from", "subject", "to", "enabled",
@@ -46,7 +47,7 @@ ENUMS = {
 }
 
 
-def problems(c, owner_scope=False):
+def problems(c: Any, owner_scope: bool = False) -> list[str]:
     """What the contract needs that this connection cannot see: a list of plain sentences, empty when all is there.
     information_schema only shows columns the role may use, so a missing grant is reported like a missing column.
     owner_scope: also require the columns ACCOUNT_OWNERS needs."""
@@ -54,16 +55,16 @@ def problems(c, owner_scope=False):
     if owner_scope:
         for t, cols in OWNER_SCOPE.items():
             tables.setdefault(t, []).extend(cols)
-    have = {}
+    have: dict[str, set[str]] = {}
     for table, column in c.execute("SELECT table_name, column_name FROM information_schema.columns "
                                    "WHERE table_schema = 'public' AND table_name = ANY(%s)", (sorted(tables),)).fetchall():
         have.setdefault(table, set()).add(column)
-    enums = {}
+    enums: dict[str, set[str]] = {}
     for name, label in c.execute("SELECT t.typname, e.enumlabel FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid "
                                  "JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' "
                                  "AND t.typname = ANY(%s)", (sorted(ENUMS),)).fetchall():
         enums.setdefault(name, set()).add(label)
-    out = []
+    out: list[str] = []
     for table, columns in tables.items():
         if table not in have:
             out.append(f'table "{table}" is missing or not readable')
@@ -77,7 +78,7 @@ def problems(c, owner_scope=False):
     return out
 
 
-def has_column(c, table, column):
+def has_column(c: Any, table: str, column: str) -> bool:
     """Does Inbox Zero's table (schema public, the one problems() checks) have this column, as this role sees it?"""
     return c.execute("SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = %s "
                      "AND column_name = %s", (table, column)).fetchone() is not None
@@ -86,7 +87,7 @@ def has_column(c, table, column):
 RELEASE_FILE = "inbox-zero.version"   # next to this module (the Containerfile copies it to /app)
 
 
-def supported_release():
+def supported_release() -> str:
     """The Inbox Zero release this Zero Sum is tested with (inbox-zero.version), or "unknown" when the file is
     missing or malformed. The VM updater installs exactly this release, so a schema mismatch names it."""
     import os
@@ -98,7 +99,7 @@ def supported_release():
     return v if re.fullmatch(r"v\d+\.\d+\.\d+", v) else "unknown"
 
 
-def check():
+def check() -> list[str]:
     """problems() on a fresh connection. Raises when the database cannot be reached."""
     from core import OWNERS, db
     with db() as c:

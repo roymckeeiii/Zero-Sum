@@ -100,7 +100,7 @@ class OneClick(unittest.TestCase):
         with open(actions.__file__, encoding="utf-8") as f:
             src = f.read()
         self.assertIn("class _Pinned(http.client.HTTPSConnection)", src)
-        self.assertNotIn("urlopen(", src.split("def _one_click(url):")[1].split("\n\n\n")[0])
+        self.assertNotIn("urlopen(", src.split("def _one_click(url: object) -> bool:")[1].split("\n\n\n")[0])
         self.assertTrue(issubclass(http.client.HTTPSConnection, http.client.HTTPConnection))
 
 
@@ -125,11 +125,11 @@ class SenderAddresses(unittest.TestCase):
         with Patched(cleanup, db=db, gmail=g, ACC=Accounts("me@x.com"), log=lambda *a, **k: None,
                      gmail_list=lambda *a: self.fail("Gmail was searched")), Patched(ai, KEY="k", db=db):
             for bad in self.BAD:
-                for call in (lambda: cleanup.sender_action({"addr": bad, "action": "delete"}),
-                             lambda: cleanup.sender_action({"addr": bad, "action": "star"}),
-                             lambda: cleanup.apply_plan({"addr": bad, "default": "delete"}),
-                             lambda: cleanup.sender_recent({"addr": [bad or ""]}),
-                             lambda: ai.suggest({"addr": bad})):
+                for call in (lambda bad=bad: cleanup.sender_action({"addr": bad, "action": "delete"}),
+                             lambda bad=bad: cleanup.sender_action({"addr": bad, "action": "star"}),
+                             lambda bad=bad: cleanup.apply_plan({"addr": bad, "default": "delete"}),
+                             lambda bad=bad: cleanup.sender_recent({"addr": [bad or ""]}),
+                             lambda bad=bad: ai.suggest({"addr": bad})):
                     with self.assertRaises(ValueError, msg=bad):
                         call()
                 if bad:
@@ -153,6 +153,37 @@ class SenderAddresses(unittest.TestCase):
         self.assertTrue(seen)
         for q in seen:
             self.assertIn('from:"deals@shop.com"', q, q)
+
+
+class RecordIds(unittest.TestCase):
+    """Undo and Restore take the id of one journal or backup row from the request body. Only a whole number (or its
+    digits as text, as the page's data attributes give it) is an id: anything else is a bad request (400), not a server
+    error (502), and `true` is not row 1."""
+
+    def setUp(self):
+        import rulesync
+        self.db, self.rulesync = Db(), rulesync
+        for mod in (cleanup, rulesync):
+            p = Patched(mod, db=self.db, ACC=Accounts("me@x.com"))
+            p.__enter__()
+            self.addCleanup(p.__exit__)
+
+    def test_anything_but_a_whole_number_is_refused_before_the_database_is_asked(self):
+        for bad in (True, False, None, [7], {"id": 7}, 7.5, "7.5", "-7", " 7", "", "1e3", "٧"):
+            for call in (cleanup.undo_action, self.rulesync.restore):
+                with self.assertRaises(ValueError, msg=(call.__name__, bad)) as e:
+                    call({"id": bad})
+                self.assertIn("bad id", str(e.exception))
+        self.assertEqual(self.db.sql, [])
+
+    def test_a_number_or_its_digits_still_find_the_row(self):
+        for good in (7, "7"):
+            with self.assertRaises(ValueError):   # nothing recorded under 7 here: "no such action"
+                cleanup.undo_action({"id": good})
+            self.assertEqual(self.db.said("UPDATE unified.action_log")[-1][1][0], 7)
+            with self.assertRaises(KeyError):     # "no such backup"
+                self.rulesync.restore({"id": good})
+            self.assertEqual(self.db.said("FROM unified.rule_backup")[-1][1], (7,))
 
 
 if __name__ == "__main__":

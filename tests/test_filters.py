@@ -293,6 +293,18 @@ class BoundedWait(World):
         self.assertTrue(r["results"][0]["ok"])
         self.assertEqual(self.db.said("UPDATE unified.ai_plan SET status")[-1][1], ("applied", S))
 
+    def test_an_ai_plan_with_a_blank_rule_is_refused_before_anything_changes(self):
+        # a rule of only spaces or line breaks is no rule: the AI would judge every email by nothing, and the default
+        # action (here Trash) would take whatever it did not keep
+        cleanup._filter("acc1", S, cleanup.TRASH_FILTER, "trash")
+        started = []
+        with Patched(cleanup, start_ai_sort=lambda *a: started.append(a)):
+            for rule in ("   ", "\n\t ", " \u00a0 "):
+                with self.assertRaises(ValueError):
+                    cleanup.apply_plan({"addr": S, "groups": [], "default": "delete", "mode": "ai", "rule": rule})
+        self.assertEqual((started, self.db.said("unified.ai_sort")), ([], []))
+        self.assertEqual(self.kinds("acc1"), ["trash"])   # its old filters were not taken away either
+
     def test_a_word_plan_with_a_busy_account_stays_partly_applied(self):
         with self.holding("acc1", S):
             r = cleanup.apply_plan({"addr": S, "groups": [], "default": "archive"})
@@ -351,8 +363,12 @@ class ProtectFailures(World):
         self.db.execute = lambda sql, params=None: (upsert(sql, params) if "INSERT INTO unified.protect_pending (key, "
                                                     "account_id, error) VALUES" in sql else None) or real_execute(sql, params)
         self.db.on("UPDATE unified.protect_pending SET error", update)
-        self.db.on("DELETE FROM unified.protect_pending WHERE key = %s AND account_id",
-                   lambda p: (self.pending.pop((p[0], p[1]), None), self.tries.pop((p[0], p[1]), None)) and [])
+
+        def delete(p):
+            self.pending.pop((p[0], p[1]), None)
+            self.tries.pop((p[0], p[1]), None)
+            return []
+        self.db.on("DELETE FROM unified.protect_pending WHERE key = %s AND account_id", delete)
         self.db.on("SELECT key, account_id, attempts", lambda p: [(k, a, self.tries.get((k, a), 0), self.age)
                                                                    for k, a in sorted(self.pending)])
         self.db.on("SELECT key, account_id, error, attempts", lambda p: [(k, a, e, self.tries.get((k, a), 0))
@@ -469,6 +485,55 @@ class Removed(World):
     def test_protecting_a_domain_covers_its_senders(self):
         cleanup.sender_action({"addr": "@shop.com", "action": "protect"})
         self.assertEqual(sorted(self.deleted()), ["F1", "F2", "F3"])
+
+    def test_protect_removes_the_filters_of_every_spelling_it_protects(self):
+        # is_protected counts deals+promo@shop.com (and for Gmail the dotted spellings) as the protected sender, so
+        # Zero Sum's own Trash filter for that spelling must go too: it would keep trashing a protected sender's mail
+        cleanup._filter("acc1", "deals+promo@shop.com", cleanup.TRASH_FILTER, "trash")
+        cleanup._filter("acc1", "j.doe@gmail.com", cleanup.TRASH_FILTER, "trash")
+        self.g.calls.clear()
+        cleanup.sender_action({"addr": S, "action": "protect"})
+        cleanup.sender_action({"addr": "jdoe@googlemail.com", "action": "protect"})
+        self.assertEqual(sorted(self.deleted()), ["F1", "F2", "F3", "F5", "F6"])
+        self.assertIn("F4", self.live())                       # another sender's filter stays
+        self.assertIn("H1", self.live())
+
+    def test_bulk_protect_removes_the_filters_of_every_spelling_it_protects(self):
+        cleanup._filter("acc1", "deals+promo@shop.com", cleanup.TRASH_FILTER, "trash")
+        self.g.calls.clear()
+        self.db.on("SELECT key FROM unified.protected", [(S,)])
+        cleanup._protect_account({"id": "acc1", "email": "me@x.com"}, [S])
+        self.assertEqual(sorted(self.deleted()), ["F1", "F2", "F3", "F5"])
+
+    def test_protect_tells_about_a_hand_made_filter_for_another_spelling_it_protects(self):
+        # a Trash filter made by hand for deals+promo@shop.com goes on trashing mail is_protected counts as the
+        # protected deals@shop.com's: it is left in place, but the user must be told, as for one for deals@ itself
+        self.g.filters["acc1"] = [f for f in self.g.filters["acc1"] if f["id"] != "H1"]
+        self.g.filters["acc1"].append({"id": "H2", "criteria": {"from": "deals+promo@shop.com"},
+                                       "action": {"removeLabelIds": ["INBOX"]}})
+        self.g.filters["acc1"].append({"id": "H3", "criteria": {"from": "j.doe@gmail.com"}, "action": {"addLabelIds": ["TRASH"]}})
+        r = cleanup.sender_action({"addr": S, "action": "protect", "accounts": ["acc1"]})
+        self.assertIn(cleanup.FOREIGN_NOTE.format(n=1), r["results"][0]["note"])
+        self.assertEqual(cleanup.foreign_filters("acc1", ["jdoe@googlemail.com"], same_mailbox=True), 1)
+        self.assertEqual(cleanup.foreign_filters("acc1", [S, "jdoe@gmail.com"], same_mailbox=True), 2)
+        self.assertEqual(cleanup.foreign_filters("acc1", S), 0)   # Keep and Reset: the exact sender, as before
+        self.assertIn("H2", self.live())                         # never deleted
+
+    def test_a_hand_made_filter_for_the_senders_whole_domain_is_told_about(self):
+        # from:@shop.com (or from:shop.com) in Gmail moves deals@shop.com's mail as well
+        self.g.filters["acc1"] = [f for f in self.g.filters["acc1"] if f["id"] != "H1"]
+        for i, who in enumerate(("@shop.com", "Shop.com", "@mail.shop.com", "@notshop.com", "@com")):
+            self.g.filters["acc1"].append({"id": f"D{i}", "criteria": {"from": who}, "action": {"addLabelIds": ["TRASH"]}})
+        self.assertEqual(cleanup.foreign_filters("acc1", S), 2)
+        r = cleanup.sender_action({"addr": S, "action": "protect", "accounts": ["acc1"]})
+        self.assertIn(cleanup.FOREIGN_NOTE.format(n=2), r["results"][0]["note"])
+        self.assertEqual(cleanup.foreign_filters("acc1", "@shop.com"), 3)   # a domain key covers its subdomains
+
+    def test_block_and_keep_still_replace_only_the_exact_senders_filters(self):
+        cleanup._filter("acc1", "deals+promo@shop.com", cleanup.TRASH_FILTER, "trash")
+        self.g.calls.clear()
+        cleanup.sender_action({"addr": S, "action": "keep", "accounts": ["acc1"]})
+        self.assertNotIn("F5", self.deleted())
 
     def test_keep_and_reset_remove_every_kind(self):
         for act in ("keep", "reset"):
@@ -637,6 +702,18 @@ class Adoption(World):
             out = cleanup.adopt_filters({})["accounts"]
         self.assertIn("500", out[1]["error"])
         self.assertEqual(len(out[0]["candidates"]), 4)
+
+
+class ProtectedList(unittest.TestCase):
+    def test_lists_protected_senders_in_key_order_with_iso_times(self):
+        import datetime
+        import actions
+        at = datetime.datetime(2026, 12, 1, 9, 30, tzinfo=datetime.timezone.utc)
+        db = Db().on("FROM unified.protected ORDER BY key", [("@shop.com", at), ("boss@x.com", at)])
+        with Patched(actions, db=db):
+            self.assertEqual(actions.protected_list(), [{"key": "@shop.com", "at": "2026-12-01T09:30:00+00:00"},
+                                                        {"key": "boss@x.com", "at": "2026-12-01T09:30:00+00:00"}])
+        self.assertIn("ORDER BY key", db.sql[0][0])
 
 
 if __name__ == "__main__":

@@ -57,14 +57,16 @@ class Sources(unittest.TestCase):
     def test_sql_only_names_upstream_tables_that_are_in_the_contract(self):
         used = set()
         for path in glob.glob(os.path.join(ROOT, "*.py")):
-            src = open(path, encoding="utf-8").read()
+            with open(path, encoding="utf-8") as f:
+                src = f.read()
             used |= set(re.findall(r'(?:FROM|JOIN|INTO|UPDATE)\s+\\?"([A-Z]\w*)\\?"', src))
         self.assertEqual(used, set(izdb.TABLES) | set(izdb.OWNER_SCOPE))
 
     def test_enum_casts_in_the_sources_are_in_the_contract(self):
         used = set()
         for path in glob.glob(os.path.join(ROOT, "*.py")):
-            used |= set(re.findall(r'::\\?"(\w+)\\?"', open(path, encoding="utf-8").read()))
+            with open(path, encoding="utf-8") as f:
+                used |= set(re.findall(r'::\\?"(\w+)\\?"', f.read()))
         self.assertLessEqual(used - {"{ENUM[f]}"}, set(izdb.ENUMS))
         self.assertLessEqual(set(izdb.ENUM.values()), set(izdb.ENUMS))
 
@@ -174,7 +176,7 @@ class DeepHealth(unittest.TestCase):
         import http.client, json, threading
         from http.server import ThreadingHTTPServer
         srv = ThreadingHTTPServer(("127.0.0.1", 0), app.H)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         app._deep.update(at=0.0, result=None)
         try:
             with Patched(izdb, check=lambda: ["x"]), Patched(app.H, log_message=lambda self, *a: None):
@@ -190,6 +192,30 @@ class DeepHealth(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             app._deep.update(at=0.0, result=None)
+
+
+class CheckOnAFreshConnection(unittest.TestCase):
+    """izdb.check: the contract on a fresh connection, with the ACCOUNT_OWNERS columns required only when it is set."""
+
+    def test_it_checks_owner_columns_only_when_owners_are_set(self):
+        import core
+        seen = []
+        fake = Db()
+        for owners, want in (([], False), (["me@x.com"], True)):
+            with Patched(core, db=fake, OWNERS=owners), \
+                    Patched(izdb, problems=lambda c, owner_scope=False: seen.append((c, owner_scope)) or ["p"]):
+                self.assertEqual(izdb.check(), ["p"])
+            self.assertEqual(seen[-1][1], want)
+        self.assertEqual(seen, [(fake, False), (fake, True)])
+
+    def test_a_database_that_cannot_be_reached_raises(self):
+        import core
+
+        def down():
+            raise OSError("connection refused")
+        with Patched(core, db=down):
+            with self.assertRaises(OSError):
+                izdb.check()
 
 
 SCHEMA_OLD = '''

@@ -19,10 +19,10 @@ const run = async (sel, row, action) => {
 };
 (async () => {
   await settle();
-  let sent = await run(4, 1, "delete");                 // reading row 4 (t5), delete row 1 (t2)
+  const sent = await run(4, 1, "delete");                 // reading row 4 (t5), delete row 1 (t2)
   if (S.items[S.sel]?.threadId !== "t5") fail(`selection moved to ${S.items[S.sel]?.threadId}`);
   if (sent.some((p) => p.url.startsWith("/api/message") || (p.body && p.body.action === "read"))) fail("another message was opened or marked read");
-  sent = await run(4, 4, "archive");                    // archive the open one: the next (t6) opens
+  await run(4, 4, "archive");                    // archive the open one: the next (t6) opens
   if (S.items[S.sel]?.threadId !== "t6") fail(`after archiving the open one, ${S.items[S.sel]?.threadId} is selected`);
   console.log("SELECTION OK");
   process.exit(0);

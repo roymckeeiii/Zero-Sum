@@ -6,6 +6,8 @@ host) can set it too. Access also sends a signed token, Cf-Access-Jwt-Assertion.
 CF_ACCESS_AUD set, app.py takes the user's address from that token and ignores the plain header.
 """
 import base64, json, os, threading, time, urllib.request
+from collections.abc import Callable
+from typing import Any
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -15,27 +17,42 @@ AUD = os.environ.get("CF_ACCESS_AUD", "").strip()
 ENABLED = bool(TEAM and AUD)
 CERT_TTL, LEEWAY = 3600, 60
 REFETCH_MIN, RETRY_AFTER = 60, 60   # seconds between refetches for an unknown kid; before retrying a failed fetch
-_keys, _fetched, _retry_at, _lock = {}, 0.0, 0.0, threading.Lock()
+_keys: dict[str, rsa.RSAPublicKey] = {}
+_fetched, _retry_at, _lock = 0.0, 0.0, threading.Lock()
 
 
-def _b64(s):
+def _b64(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def _fetch_keys():
+MIN_BITS = 2048   # Cloudflare signs with 2048-bit RSA keys; a shorter one in the set is never trusted
+
+
+def _fetch_keys() -> dict[str, rsa.RSAPublicKey]:
+    """The team's RSA signing keys by kid. An entry that cannot be read (a missing or malformed number, a key shorter
+    than MIN_BITS, another key type) is skipped: one bad entry does not cost the keys next to it."""
     with urllib.request.urlopen(f"https://{TEAM}/cdn-cgi/access/certs", timeout=10) as r:
         jwks = json.load(r)
-    out = {}
-    for k in jwks.get("keys", []):
-        if k.get("kty") == "RSA" and k.get("kid"):
-            out[k["kid"]] = rsa.RSAPublicNumbers(int.from_bytes(_b64(k["e"]), "big"),
-                                                 int.from_bytes(_b64(k["n"]), "big")).public_key()
+    out: dict[str, rsa.RSAPublicKey] = {}
+    for k in (jwks.get("keys") if isinstance(jwks, dict) else None) or []:
+        if not isinstance(k, dict) or k.get("kty") != "RSA" or not isinstance(k.get("kid"), str) or not k["kid"]:
+            continue
+        try:
+            key = rsa.RSAPublicNumbers(int.from_bytes(_b64(k["e"]), "big"),
+                                       int.from_bytes(_b64(k["n"]), "big")).public_key()
+        except Exception:  # noqa: BLE001 - this entry only
+            continue
+        if key.key_size >= MIN_BITS:
+            out[k["kid"]] = key
     return out
 
 
-def keys(force=False):
+def keys(force: bool = False) -> dict[str, rsa.RSAPublicKey]:
     """Access's signing keys by kid, refetched hourly. A failed fetch keeps the keys already held (a Cloudflare blip
     must not lock the owner out); with none held yet, nobody gets in.
+
+    An answer with no usable key counts as a failed fetch too: it would otherwise drop the keys held and be fetched
+    again on every request.
 
     Every request is checked here, signed in or not, under one lock. So a token naming an unknown kid (`force`, for
     a rotated key) refetches at most once a minute, and a failed fetch is retried after a minute, not on every
@@ -47,14 +64,18 @@ def keys(force=False):
         due = not _keys or now - _fetched > CERT_TTL or (force and now - _fetched > REFETCH_MIN)
         if due and now >= _retry_at:
             try:
-                _keys, _fetched = _fetch_keys(), now
+                got = _fetch_keys()
+                if not got:   # an answer with no usable key: treated as a failed fetch, never as "no keys now"
+                    raise ValueError("no usable signing key in the answer")
+                _keys, _fetched = got, now
             except Exception as e:  # noqa: BLE001
-                print(f"[access] could not fetch certs: {e}", flush=True)
+                print(f"[access] could not fetch certs: {e}"[:300], flush=True)
                 _retry_at = now + RETRY_AFTER
         return _keys
 
 
-def email_from(token, team=None, aud=None, now=None, key_lookup=None):
+def email_from(token: object, team: str | None = None, aud: str | None = None, now: float | None = None,
+               key_lookup: Callable[[Any], rsa.RSAPublicKey | None] | None = None) -> str | None:
     """The verified email of an Access token, lower-cased, or None. Checks: RS256 signature by one of the team's
     keys, issuer = the team, audience = this application, not expired, not used before its time."""
     team, aud, now = team or TEAM, aud or AUD, now or time.time()

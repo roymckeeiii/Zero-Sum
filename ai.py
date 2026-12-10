@@ -8,10 +8,12 @@ a fixed set of actions, short cleaned keep words, or one verdict per numbered em
 """
 import collections, datetime, json, os, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request
 
+from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
-from core import ACC, POOL, db, gmail, gmail_list, header, set_setting, setting
-from guard import frm, is_protected, protected_set, sender_addr, subject_has
+from core import ACC, POOL, db, env_number, gmail, gmail_list, header, pg_text, set_setting, setting
+from guard import KEEP_WORD_MAX, frm, is_protected, protected_set, sender_addr, subject_has
 
 KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 MODEL = os.environ.get("AI_MODEL", "anthropic/claude-haiku-5.5")
@@ -35,7 +37,7 @@ Answer with JSON only:
 {"action": "...", "keep_words": ["..."], "reason": "one short sentence for the user"}"""
 
 
-def data(*lines):
+def data(*lines: object) -> str:
     """Untrusted text (sender address, subjects, previews) as its own block: control characters removed, fenced by
     marker lines carrying a random token, so nothing a sender writes can close the block or pass for instructions."""
     fence = secrets.token_hex(8)
@@ -43,7 +45,7 @@ def data(*lines):
     return f"-----BEGIN EMAIL DATA {fence}-----\n{body}\n-----END EMAIL DATA {fence}-----"
 
 
-def _subjects(addr, per_account=60):
+def _subjects(addr: str, per_account: int = 60) -> tuple[list[tuple[str, int]], int]:
     """The sender's subject lines: from the locally collected history (all of it, no Gmail calls) when there is any,
     else a fresh sample from Gmail."""
     with db() as c:
@@ -54,12 +56,12 @@ def _subjects(addr, per_account=60):
         return norm.most_common(80), len(rows)
     q = urllib.parse.quote(f"{frm(addr)} -in:trash")
 
-    def one(a):
+    def one(a: dict[str, Any]) -> list[str]:
         try:
-            out = []
+            out: list[str] = []
             for m in gmail_list(a["id"], f"/messages?q={q}", "messages", per_account):
                 d = gmail(a["id"], f"/messages/{m['id']}?format=metadata&metadataHeaders=Subject")
-                out.append(header(d.get("payload", {}).get("headers", []), "subject"))
+                out.append(pg_text(header(d.get("payload", {}).get("headers", []), "subject")))
             return out
         except Exception:  # noqa: BLE001 - one account failing should not stop the suggestion
             return []
@@ -68,7 +70,7 @@ def _subjects(addr, per_account=60):
     return norm.most_common(60), len(subs)
 
 
-def suggest(d):
+def suggest(d: dict[str, Any]) -> dict[str, Any]:
     addr = sender_addr(d.get("addr"))
     if not KEY:
         raise PermissionError("AI is not configured: set OPENROUTER_API_KEY (and optionally AI_MODEL)")
@@ -76,10 +78,9 @@ def suggest(d):
     if not subjects:
         raise ValueError("no mail found from this sender")
     ans = _ask((PROMPT, data(f"Sender: {addr}", "Subjects:", *(f"{n} x {s}" for s, n in subjects))), 300)
-    action = ans.get("action") if ans.get("action") in ACTIONS else "quarantine"
-    words = [re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U).strip()[:40] for w in (ans.get("keep_words") or [])][:6]
-    words = [w for w in words if w] if action not in ("keep", "protect") else []
-    reason = re.sub(r"\s+", " ", str(ans.get("reason") or ""))[:300]
+    action = ans.get("action") if isinstance(ans.get("action"), str) and ans.get("action") in ACTIONS else "quarantine"
+    words = _clean_words(_word_list(ans.get("keep_words"))) if action not in ("keep", "protect") else []
+    reason = re.sub(r"\s+", " ", pg_text(ans.get("reason")))[:300]
     kept = [{"subject": s, "count": n, "kept": subject_has(words, s)} for s, n in subjects]
     return {"addr": addr, "action": action, "keep_words": words, "reason": reason, "model": MODEL,
             "sampled": sampled, "subjects": kept}
@@ -113,25 +114,67 @@ Answer with JSON only:
 {"mode": "words", "groups": [{"label": "Orders", "words": ["order", "receipt"], "action": "keep"}], "default": "quarantine",
  "keep_rule": "", "reason": "one short sentence for the user"}"""
 GROUP_ACTIONS = ("keep", "archive", "quarantine", "delete")
-_running = {"busy": False, "done": 0, "total": 0, "error": None}
+_running: dict[str, Any] = {"busy": False, "done": 0, "total": 0, "error": None}
+_running_lock = threading.Lock()
 
 
-def _clean_words(ws):
-    out = [re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U).strip()[:40] for w in (ws or [])][:6]
-    return [w for w in out if w]
+def _claim(total: int) -> bool:
+    """Mark an analysis of `total` senders as running, unless one already is: the check and the mark are one step, so
+    two clicks (or a click and the background analyst) cannot both start one. False when one is running."""
+    with _running_lock:
+        if _running["busy"]:
+            return False
+        _running.update(busy=True, done=0, total=total, error=None)
+        return True
 
 
-DAILY_CAP = int(os.environ.get("AI_MAX_CALLS_PER_DAY", "400"))
+def clean_rule(rule: object) -> str:
+    """A plain-English keep rule as stored and sent: white space collapsed and trimmed, at most 400 characters. A rule
+    of only white space comes out empty, which every caller treats as no rule."""
+    return re.sub(r"\s+", " ", pg_text(rule)).strip()[:400]   # pg_text: stored in Postgres (text, jsonb)
 
 
-def _count_call():
+def _word_list(ws: object) -> list[object]:
+    """Keep words as the model wrote them: a list, or one word as plain text (never read letter by letter); anything
+    else is no words."""
+    if isinstance(ws, str):
+        return [ws]
+    return list(ws) if isinstance(ws, list) else []
+
+
+def _clean_words(ws: Iterable[object] | None) -> list[str]:
+    """AI keep words cleaned as Apply cleans them (guard.keep_query), leading "-" included, so the page shows what Gmail
+    will match. A word longer than KEEP_WORD_MAX is kept whole, not cut: a cut "loyal custom" keeps nothing, as Gmail
+    matches whole words. Apply then refuses it, as it refuses a typed one, until it is shortened.
+    DEFAULT - Roy may change (the other choice is to drop it). Past AI_WORD_MAX it is cut, still too long to apply."""
+    out = [re.sub(r"\s+", " ", re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U)).strip().lstrip("-").strip()
+           for w in (ws or [])][:6]
+    return [w[:AI_WORD_MAX] for w in out if w]
+
+
+AI_WORD_MAX = 5 * KEEP_WORD_MAX   # one space at most per gap (collapsed above), so a cut word still cleans past the cap
+
+
+DAILY_CAP = env_number("AI_MAX_CALLS_PER_DAY", 400, 0, 100000)
+
+
+class AILimit(PermissionError):
+    """The daily AI call cap (AI_MAX_CALLS_PER_DAY) is used up: nothing more is sent until the next UTC day."""
+
+
+def utc_day() -> str:
+    """Today's UTC date, YYYY-MM-DD: the day AI calls are counted under (one place, so a test can pin it)."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+def _count_call() -> None:
     """Count AI calls per UTC day; refuse past AI_MAX_CALLS_PER_DAY so background work can't run up a bill."""
-    day = datetime.datetime.utcnow().strftime("%Y-%m-%d")
+    day = utc_day()
     with db() as c:
         n = c.execute("INSERT INTO unified.settings (k, v) VALUES (%s, '1') ON CONFLICT (k) DO UPDATE "
                       "SET v = (unified.settings.v::int + 1)::text RETURNING v::int", (f"ai_calls:{day}",)).fetchone()[0]
     if n > DAILY_CAP:
-        raise PermissionError(f"daily AI limit reached ({DAILY_CAP} calls; AI_MAX_CALLS_PER_DAY); continuing tomorrow")
+        raise AILimit(f"daily AI limit reached ({DAILY_CAP} calls; AI_MAX_CALLS_PER_DAY); continuing tomorrow")
 
 
 class AITransient(RuntimeError):
@@ -142,7 +185,7 @@ AI_TRIES = 3
 _sleep = time.sleep
 
 
-def _post(payload, timeout):
+def _post(payload: dict[str, Any], timeout: float) -> Any:
     """One chat request, retried with a growing pause on 429 / 5xx / network errors. Other refusals fail at once."""
     req = urllib.request.Request(f"{BASE}/chat/completions", method="POST", data=json.dumps(payload).encode(),
                                  headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json",
@@ -152,7 +195,11 @@ def _post(payload, timeout):
         wait = None
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.load(resp)
+                raw = resp.read()
+            try:   # a gateway's HTML page, or a body cut short: the provider's fault, never a bad request (400)
+                return json.loads(raw)
+            except ValueError:
+                raise RuntimeError(f"AI answered with something that is not JSON: {raw[:100]!r}") from None
         except urllib.error.HTTPError as e:
             detail = e.read()[:200].decode("utf-8", "replace")
             if e.code not in (408, 429) and e.code < 500:
@@ -167,7 +214,7 @@ def _post(payload, timeout):
     raise AITransient(f"AI request failed after {AI_TRIES} tries: {err}"[:300])
 
 
-def _ask(prompt, max_tokens=500):
+def _ask(prompt: str | tuple[str, str], max_tokens: int = 500) -> Any:
     """Every AI request goes through here: counted against the daily cap first, then sent. `prompt` is either
     (instructions, data) - sent as a system message and a separate user message - or one plain text."""
     _count_call()
@@ -176,6 +223,8 @@ def _ask(prompt, max_tokens=500):
     out = _post({"model": MODEL, "max_tokens": max_tokens, "temperature": 0, "messages": messages}, 90)
     try:
         text = out["choices"][0]["message"]["content"]
+        if text is not None and not isinstance(text, str):
+            raise TypeError("content is not text")
     except (KeyError, IndexError, TypeError):
         raise RuntimeError(f"AI answered without a result: {json.dumps(out)[:200]}") from None
     m = re.search(r"\{.*\}", text or "", re.S)
@@ -185,27 +234,28 @@ def _ask(prompt, max_tokens=500):
         return {}
 
 
-def make_plan(addr):
+def make_plan(addr: str) -> dict[str, Any]:
     subjects, sampled = _subjects(addr)
     if not subjects:
         raise ValueError("no mail found from this sender")
     ans = _ask((PLAN_PROMPT, data(f"Sender: {addr}", "Subjects:", *(f"{n} x {s}" for s, n in subjects))))
-    groups = []
-    for g in (ans.get("groups") or [])[:4]:
-        words = _clean_words(g.get("words"))
-        if words and g.get("action") in GROUP_ACTIONS:
-            groups.append({"label": re.sub(r"\s+", " ", str(g.get("label") or ""))[:40], "words": words, "action": g["action"]})
-    default = ans.get("default") if ans.get("default") in GROUP_ACTIONS else "quarantine"
+    groups: list[dict[str, Any]] = []
+    raw = ans.get("groups")
+    for g in [g for g in raw if isinstance(g, dict)][:4] if isinstance(raw, list) else []:
+        words = _clean_words(_word_list(g.get("words")))
+        if words and isinstance(g.get("action"), str) and g["action"] in GROUP_ACTIONS:
+            groups.append({"label": re.sub(r"\s+", " ", pg_text(g.get("label")))[:40], "words": words, "action": g["action"]})
+    default = ans.get("default") if isinstance(ans.get("default"), str) and ans["default"] in GROUP_ACTIONS else "quarantine"
     mode = "ai" if ans.get("mode") == "ai" else "words"
-    rule = re.sub(r"\s+", " ", str(ans.get("keep_rule") or ""))[:400]
+    rule = clean_rule(ans.get("keep_rule") if isinstance(ans.get("keep_rule"), str) else "")   # not str() of a list
     if mode == "ai" and not rule:
         mode = "words"
     return {"addr": addr, "mode": mode, "keep_rule": rule, "groups": groups, "default": default, "model": MODEL, "sampled": sampled,
-            "reason": re.sub(r"\s+", " ", str(ans.get("reason") or ""))[:300],
+            "reason": re.sub(r"\s+", " ", pg_text(ans.get("reason")))[:300],
             "subjects": [{"subject": s, "count": n} for s, n in subjects]}
 
 
-def _save(addr, plan, status="new"):
+def _save(addr: str, plan: dict[str, Any], status: str = "new") -> None:
     """Store a (new) plan for addr. A plan that was partly applied stays "partial" when it is re-analyzed: its Gmail
     filters are still active, and the page keeps saying so until the new plan is applied (which replaces them)."""
     with db() as c:
@@ -216,32 +266,39 @@ def _save(addr, plan, status="new"):
                   "SET plan = EXCLUDED.plan, status = EXCLUDED.status, updated_at = now()", (addr, json.dumps(plan), status))
 
 
-def _analyze(addrs):
-    _running.update(busy=True, done=0, total=len(addrs), error=None)
+def _analyze(addrs: list[str], claimed: bool = False) -> None:
+    """Plan these senders, 3 at a time. `claimed`: the caller already marked the analysis running (_claim); otherwise
+    it is marked here, and nothing is done while another analysis runs."""
+    if not claimed and not _claim(len(addrs)):
+        return
     try:
-        def one(addr):
+        def one(addr: str) -> None:
             try:
                 _save(addr, make_plan(addr))
             except Exception as e:  # noqa: BLE001 - keep going with the other senders
                 _running["error"] = f"{addr}: {str(e)[:150]}"
-            _running["done"] += 1
+            with _running_lock:   # three workers count at once
+                _running["done"] += 1
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(one, addrs))
     finally:
         _running["busy"] = False
 
 
-def analyze(d):
+def analyze(d: dict[str, Any]) -> dict[str, Any]:
     """Plan the top senders (by recent volume) that have no plan yet and aren't protected or already handled.
     Runs in the background; the page polls plans()."""
     if not KEY:
         raise PermissionError("AI is not configured: set OPENROUTER_API_KEY (and optionally AI_MODEL)")
-    if _running["busy"]:
+    if _running["busy"]:   # checked again, together with the mark, by _claim below
         return {"started": False, "running": _running}
     if d.get("addr"):  # re-analyze one sender
         addrs = [sender_addr(d["addr"])]
     else:
-        n = max(1, min(int(d.get("limit") or 25), 100))
+        try:   # infinity (OverflowError) or a list (TypeError) is a bad request, as "abc" or NaN (ValueError) is
+            n = max(1, min(int(d.get("limit") or 25), 100))
+        except (TypeError, OverflowError):
+            raise ValueError("bad limit") from None
         prot = protected_set()
         with db() as c:
             rows = c.execute(
@@ -250,11 +307,17 @@ def analyze(d):
                 "AND NOT EXISTS (SELECT 1 FROM \"Newsletter\" nl WHERE lower(nl.email) = m.from_addr AND nl.status IS NOT NULL) "
                 "GROUP BY 1 ORDER BY count(*) DESC LIMIT %s", ([a["id"] for a in ACC.list()], n * 2)).fetchall()
         addrs = [r[0] for r in rows if not is_protected(r[0], prot)][:n]
-    threading.Thread(target=_analyze, args=(addrs,), daemon=True).start()
+    if not _claim(len(addrs)):   # another click or the background analyst got there while the senders were picked
+        return {"started": False, "running": _running}
+    try:
+        threading.Thread(target=_analyze, args=(addrs, True), daemon=True).start()
+    except Exception:
+        _running["busy"] = False
+        raise
     return {"started": True, "senders": len(addrs)}
 
 
-def plans(q):
+def plans(q: object) -> dict[str, Any]:
     with db() as c:
         rows = c.execute(
             "SELECT p.addr, p.plan, p.status, p.updated_at, coalesce(s.n, 0), coalesce(s.accounts, '{}') FROM unified.ai_plan p "
@@ -273,7 +336,7 @@ STOPPED_NOTE = ("stopped here: the part already applied stays, and so do its Gma
                 "sender to remove them)")
 
 
-def skip(d):
+def skip(d: dict[str, Any]) -> dict[str, Any]:
     """Skip a plan, or (undo) put it back up for review. A partly applied plan is not "skipped": its filters are
     active, so it is marked applied (stopped where it got to) and the answer says its filters stay. An applied plan
     put back up for review is "partial" again, not new, while its filters are still on record (unified.filter, made
@@ -302,17 +365,19 @@ Answer with JSON only, with every number in exactly one of the two lists:
 {"keep": [numbers of the emails to keep], "drop": [numbers of the emails the rule does not keep]}"""
 
 
-def _verdicts(ans, n):
+def _verdicts(ans: object, n: int) -> list[bool]:
     """Validate one classify answer for n emails -> [True = keep, ...]. The mail not kept is trashed or moved, so a
     reply that is not exactly a verdict for every number (prose, a refusal, cut-off JSON, a missing or repeated number)
     is an error and nothing is acted on; it is never read as "keep none"."""
     if not isinstance(ans, dict) or not isinstance(ans.get("keep"), list) or not isinstance(ans.get("drop"), list):
         raise ValueError("the AI did not answer with keep and drop lists; nothing was changed")
 
-    def nums(xs):
-        out = set()
+    def nums(xs: list[object]) -> set[int]:
+        out: set[int] = set()
         for x in xs:
-            if isinstance(x, bool) or not (isinstance(x, int) or (isinstance(x, str) and x.strip().isdigit())):
+            # isdecimal, not isdigit: "²" is a digit int() cannot read; and no more digits than any n here has
+            if isinstance(x, bool) or not (isinstance(x, int) or (isinstance(x, str) and x.strip().isdecimal()
+                                                                  and len(x.strip()) <= 6)):
                 raise ValueError("the AI answer had something that is not an email number; nothing was changed")
             out.add(int(x))
         return out
@@ -322,14 +387,20 @@ def _verdicts(ans, n):
     return [(i + 1) in keep for i in range(n)]
 
 
-def classify(rule, items):
-    """[(subject, snippet), ...] -> [True = keep, ...], 40 per AI call."""
-    rule = re.sub(r"\s+", " ", str(rule or ""))[:400]
+def check_rule(rule: object) -> str:
+    """The cleaned rule (clean_rule), or the refusal classify would give: AI not configured, or no rule written."""
+    rule = clean_rule(rule)
     if not KEY:
         raise PermissionError("AI is not configured: set OPENROUTER_API_KEY (and optionally AI_MODEL)")
     if not rule:
         raise ValueError("write what to keep first")
-    out = []
+    return rule
+
+
+def classify(rule: object, items: Sequence[tuple[str | None, str | None]]) -> list[bool]:
+    """[(subject, snippet), ...] -> [True = keep, ...], 40 per AI call."""
+    rule = check_rule(rule)
+    out: list[bool] = []
     for i in range(0, len(items), 40):
         chunk = items[i:i + 40]
         one = lambda t, n: re.sub(r"\s+", " ", t or "")[:n]
@@ -340,15 +411,15 @@ def classify(rule, items):
 
 
 # ---------------------------------------------------------------- background analyst: plan every sender over time
-PLANS_PER_RUN = int(os.environ.get("AI_PLANS_PER_RUN", "4"))
+PLANS_PER_RUN = env_number("AI_PLANS_PER_RUN", 4, 0, 100)
 # Whether the background analyst runs before anyone has turned it on or off on the AI Cleanup tab. Off: it sends
 # senders' subject lines to the AI provider every collector run with no click, so it waits for an explicit "on".
 # DEFAULT - Roy may change: "0" (off)
 BACKGROUND_DEFAULT = "0"
-MIN_EMAILS = int(os.environ.get("AI_MIN_EMAILS", "5"))
+MIN_EMAILS = env_number("AI_MIN_EMAILS", 5, 1, 100000)
 
 
-def background_plan():
+def background_plan() -> None:
     """Every collector run (when on): plan the biggest senders that have no plan yet, or whose mail grew by half since
     their plan, from the local history. Paced by AI_PLANS_PER_RUN and the daily AI call cap."""
     if not KEY or not background_on() or _running["busy"]:
@@ -369,15 +440,16 @@ def background_plan():
         _analyze(addrs)
 
 
-def progress(q=None):
+def progress(q: object = None) -> dict[str, Any]:
     """How far the slow, complete pass has got: mail collected vs each mailbox's total, senders analyzed vs all."""
 
-    def total(a):
+    def total(a: dict[str, Any]) -> int | None:
         try:
             return int(gmail(a["id"], "/profile")["messagesTotal"])
         except Exception:  # noqa: BLE001 - not known: shown as "unknown", never as an empty mailbox
             return None
-    totals = dict(zip([a["id"] for a in ACC.list()], POOL.map(total, ACC.list())))
+    accs = ACC.list()   # read once: a reload of the account cache in between must not pair sizes with other accounts
+    totals = dict(zip([a["id"] for a in accs], POOL.map(total, accs)))
     known = [t for t in totals.values() if t is not None]
     live = list(totals)   # linked accounts only (ACCOUNT_OWNERS)
     with db() as c:
@@ -389,21 +461,21 @@ def progress(q=None):
                             "GROUP BY 1 HAVING count(*) >= %s) s", (live, MIN_EMAILS)).fetchone()[0]
         planned = c.execute("SELECT count(*) FROM unified.ai_plan").fetchone()[0]
         calls = c.execute("SELECT v FROM unified.settings WHERE k = %s",
-                          (f"ai_calls:{datetime.datetime.utcnow():%Y-%m-%d}",)).fetchone()
+                          (f"ai_calls:{utc_day()}",)).fetchone()
     return {"collected": sum(coll.values()), "mailboxTotal": sum(known) if len(known) == len(totals) else None,
             "withSubject": with_subj, "ai": bool(KEY),
             "senders": senders, "planned": planned, "background": background_on(),
             "callsToday": int(calls[0]) if calls else 0, "callCap": DAILY_CAP,
             "accounts": [{"email": a["email"], "collected": coll.get(a["id"], 0), "total": totals.get(a["id"])}
-                         for a in ACC.list()]}
+                         for a in accs]}
 
 
-def background_on():
+def background_on() -> bool:
     """Has the background analyst been turned on (AI Cleanup tab)? Unset means BACKGROUND_DEFAULT (off)."""
-    return setting("ai_background", BACKGROUND_DEFAULT) == "1"
+    return bool(setting("ai_background", BACKGROUND_DEFAULT) == "1")
 
 
-def set_background(d):
+def set_background(d: dict[str, Any]) -> dict[str, bool]:
     if d.get("on") and not KEY:
         raise PermissionError("AI is not configured: set OPENROUTER_API_KEY (and optionally AI_MODEL)")
     set_setting("ai_background", "1" if d.get("on") else "0")

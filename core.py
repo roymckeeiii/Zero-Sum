@@ -7,6 +7,9 @@ the Account table, so it cannot break Inbox Zero's own logins.
 """
 import hashlib, json, os, random, re, secrets, string, threading, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from types import TracebackType
+from collections.abc import Callable
+from typing import Any, Literal, overload
 
 import psycopg
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -17,7 +20,29 @@ MASTER = os.environ.get("MASTER_EMAIL", "").strip().lower()  # whose rules are c
 # default) = every Google mailbox in the database, as before: fine when the Inbox Zero instance has one user.
 OWNERS = [x.strip() for x in os.environ.get("ACCOUNT_OWNERS", "").split(",") if x.strip()]
 POOL = ThreadPoolExecutor(max_workers=24)
-_key = None
+
+
+@overload
+def env_number(name: str, default: int, low: int, high: int) -> int: ...
+@overload
+def env_number(name: str, default: float, low: float, high: float, kind: type[float]) -> float: ...
+def env_number(name: str, default: float, low: float, high: float, kind: type[float] = int) -> float:
+    """A number setting from the environment (unset or empty: `default`), from `low` to `high`. Anything else (not a
+    number, NaN, infinity, out of range) stops the app at start with a sentence naming the setting: a zero or negative
+    interval ran a job in a tight loop, a zero Gmail rate divided by zero on every call, and a SENDER_WAIT of -1 made
+    a busy sender's action wait forever. Every number setting is read through here."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value: float | None = kind(raw)
+    except (ValueError, OverflowError):
+        value = None
+    if value is None or value != value or not low <= value <= high:   # value != value: NaN
+        what = "a whole number" if kind is int else "a number"
+        raise SystemExit(f"zero-sum: {name} must be {what} from {low} to {high}, not {raw[:40]!r}")
+    return value
+_key: bytes | None = None
 
 
 class _Pool:
@@ -35,26 +60,27 @@ class _Pool:
       replaced by a fresh one if that fails. One that breaks mid-block raises there, as before, and is dropped."""
     PING_AFTER, WAIT = 30.0, 10.0
 
-    def __init__(self, size=None):
-        self.size = max(1, int(os.environ.get("DB_POOL_SIZE", "10") if size is None else size))
-        self.lock, self.idle, self.busy = threading.Lock(), [], 0
+    def __init__(self, size: int | None = None) -> None:
+        self.size = env_number("DB_POOL_SIZE", 10, 1, 1000) if size is None else max(1, int(size))
+        self.lock, self.busy = threading.Lock(), 0
+        self.idle: list[tuple[Any, float]] = []   # (connection, when it came back)
         self.free = threading.Condition(self.lock)
         self.local = threading.local()   # .depth: connections this thread holds right now
 
-    def _open(self):
+    def _open(self) -> Any:
         return psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=10, autocommit=False)
 
     @staticmethod
-    def _bad(conn):
-        return conn.closed or conn.broken
+    def _bad(conn: Any) -> bool:
+        return bool(conn.closed or conn.broken)
 
-    def _drop(self, conn):
+    def _drop(self, conn: Any) -> None:
         try:
             conn.close()
         except Exception:  # noqa: BLE001 - it is going away anyway
             pass
 
-    def get(self):
+    def get(self) -> Any:
         depth = getattr(self.local, "depth", 0)
         with self.lock:
             if depth == 0:   # a thread's first connection waits its turn; a nested one never does
@@ -81,13 +107,13 @@ class _Pool:
             self._release()
             raise
 
-    def _release(self):
+    def _release(self) -> None:
         self.local.depth = max(0, getattr(self.local, "depth", 1) - 1)
         with self.lock:
             self.busy = max(0, self.busy - 1)
             self.free.notify()
 
-    def put(self, conn):
+    def put(self, conn: Any) -> None:
         keep = False
         try:
             keep = not self._bad(conn) and conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
@@ -101,7 +127,7 @@ class _Pool:
             self._drop(conn)
         self._release()
 
-    def close_all(self):
+    def close_all(self) -> None:
         with self.lock:
             idle, self.idle = self.idle, []
         for conn, _ in idle:
@@ -112,11 +138,12 @@ class _Checkout:
     """What db() returns: `with db() as c` gives a pooled psycopg connection, one transaction per block."""
     __slots__ = ("conn",)
 
-    def __enter__(self):
+    def __enter__(self) -> Any:
         self.conn = POOL_DB.get()
         return self.conn
 
-    def __exit__(self, kind, value, tb):
+    def __exit__(self, kind: type[BaseException] | None, value: BaseException | None,
+                 tb: TracebackType | None) -> Literal[False]:
         conn, self.conn = self.conn, None
         try:
             if kind is None:
@@ -136,16 +163,16 @@ class _Checkout:
 POOL_DB = _Pool()
 
 
-def db():
+def db() -> _Checkout:
     return _Checkout()
 
 
-def new_id():
+def new_id() -> str:
     """cuid-like id (Inbox Zero uses cuid(); any unique text works for its text primary keys)."""
     return "c" + "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(24))
 
 
-def key():
+def key() -> bytes:
     global _key
     if _key is None:
         _key = hashlib.scrypt(os.environ["EMAIL_ENCRYPT_SECRET"].encode(), salt=os.environ["EMAIL_ENCRYPT_SALT"].encode(),
@@ -153,7 +180,7 @@ def key():
     return _key
 
 
-def decrypt(value):
+def decrypt(value: str | None) -> str | None:
     """Inbox Zero token: "v1:<hex>" (v2.30+, versioned keys; only v1 exists), legacy "<hex>", or plaintext."""
     if not value:
         return None
@@ -172,12 +199,12 @@ def decrypt(value):
         return None
 
 
-def accounts_query(owners=None):
+def accounts_query(owners: list[str] | None = None) -> tuple[str, tuple[list[str], ...]]:
     """(sql, params) for the one query that decides which mailboxes exist for this app."""
     owners = OWNERS if owners is None else owners
     sql = ('SELECT ea.id, ea.email, ea.name, a.access_token, a.refresh_token, a.expires_at '
            'FROM "EmailAccount" ea JOIN "Account" a ON a.id = ea."accountId" WHERE a.provider = \'google\'')
-    params = ()
+    params: tuple[list[str], ...] = ()
     if owners:
         sql += (' AND (ea."userId" = ANY(%s) OR ea."userId" IN '
                 '(SELECT u.id FROM "User" u WHERE lower(u.email) = ANY(%s)))')
@@ -188,10 +215,14 @@ def accounts_query(owners=None):
 class Accounts:
     """The linked Gmail accounts (EmailAccount + its Google Account row), cached for a minute."""
 
-    def __init__(self):
-        self.lock, self.at, self.rows, self.tokens = threading.Lock(), 0.0, [], {}
+    def __init__(self) -> None:
+        self.lock, self.at = threading.Lock(), 0.0
+        self.rows: list[dict[str, Any]] = []
+        self.tokens: dict[str, tuple[str, float]] = {}   # account id -> (access token, when it expires)
+        self.refreshing: dict[str, threading.Lock] = {}   # account id -> its refresh lock
+        self.refreshed: dict[str, float] = {}   # account id -> when its token was last refreshed
 
-    def _load(self):
+    def _load(self) -> None:
         with self.lock:
             if time.time() - self.at > 60:
                 with db() as c:
@@ -199,27 +230,42 @@ class Accounts:
                                  for r in c.execute(*accounts_query()).fetchall()]
                 self.at = time.time()
 
-    def list(self):
+    def list(self) -> list[dict[str, Any]]:
         self._load()
         return [{"id": r["id"], "email": r["email"], "name": r["name"], "master": r["email"].lower() == MASTER}
                 for r in self.rows]
 
-    def master(self):
+    def master(self) -> dict[str, Any] | None:
         return next((a for a in self.list() if a["master"]), None)
 
-    def row(self, account_id):
+    def row(self, account_id: str) -> dict[str, Any]:
         self._load()
         for r in self.rows:
             if r["id"] == account_id:
                 return r
         raise KeyError("unknown account")
 
-    def email(self, account_id):
-        return self.row(account_id)["email"]
+    def email(self, account_id: str) -> str:
+        email: str = self.row(account_id)["email"]
+        return email
 
-    def token(self, account_id, force=False):
+    FORCE_MIN = 10   # seconds: a forced refresh right after another one hands out that one's fresh token
+
+    def token(self, account_id: str, force: bool = False) -> str:
+        """A Google access token for the account. One refresh per account at a time: requests that find it expired
+        together (the collector reads 8 messages at once), or get a 401 together (`force`), wait for that one refresh
+        and share its token, instead of each asking Google."""
+        with self.lock:
+            lock = self.refreshing.setdefault(account_id, threading.Lock())
+        with lock:
+            return self._token(account_id, force)
+
+    def _token(self, account_id: str, force: bool) -> str:
         r = self.row(account_id)
-        tok, exp = self.tokens.get(account_id, (None, 0))
+        tok: str | None
+        tok, exp = self.tokens.get(account_id, (None, 0.0))
+        if force and tok and time.time() - self.refreshed.get(account_id, 0) < self.FORCE_MIN:
+            return tok
         if tok and exp > time.time() + 60 and not force:
             return tok
         if not force and r["expires"] and r["expires"].timestamp() > time.time() + 120:
@@ -237,9 +283,22 @@ class Accounts:
             with urllib.request.urlopen("https://oauth2.googleapis.com/token", body, timeout=20) as resp:
                 d = json.load(resp)
         except urllib.error.HTTPError as e:
-            raise PermissionError(f"Google refused the login for {r['email']} ({e.code}): re-link it in Inbox Zero")
-        self.tokens[account_id] = (d["access_token"], time.time() + int(d.get("expires_in", 3600)))
-        return d["access_token"]
+            if e.code == 429 or e.code >= 500:   # Google busy: nothing is wrong with the login, try again later
+                raise RuntimeError(f"Google's sign-in service is busy ({e.code}) for {r['email']}: trying again later") from None
+            raise PermissionError(f"Google refused the login for {r['email']} ({e.code}): re-link it in Inbox Zero") from None
+        except ValueError:   # not JSON
+            d = None
+        if not isinstance(d, dict) or not isinstance(d.get("access_token"), str) or not d["access_token"]:
+            raise PermissionError(f"Google answered the login refresh for {r['email']} without a token: re-link it in "
+                                  "Inbox Zero if this keeps happening")
+        try:
+            life = int(d.get("expires_in", 3600))
+        except (TypeError, ValueError):
+            life = 3600
+        tok = d["access_token"]
+        self.tokens[account_id] = (tok, time.time() + life)
+        self.refreshed[account_id] = time.time()
+        return tok
 
 
 ACC = Accounts()
@@ -248,25 +307,29 @@ ACC = Accounts()
 class Bucket:
     """Per-account token bucket in Gmail quota units. Gmail allows 15,000 units per user per minute (250/s), and
     Inbox Zero spends from the same per-user quota, so this keeps well below: GMAIL_UNITS_PER_SEC (default 50)."""
-    RATE = float(os.environ.get("GMAIL_UNITS_PER_SEC", "50"))
+    RATE = env_number("GMAIL_UNITS_PER_SEC", 50.0, 0.01, 10000.0, float)
+    # the clock, as attributes so a test can give one bucket a virtual clock instead of waiting in real time
+    now: Callable[[], float] = staticmethod(time.monotonic)
+    sleep: Callable[[float], None] = staticmethod(time.sleep)
 
-    def __init__(self):
-        self.lock, self.tokens, self.at = threading.Lock(), self.RATE * 5, time.monotonic()
+    def __init__(self) -> None:
+        self.lock, self.tokens, self.at = threading.Lock(), self.RATE * 5, self.now()
         self.spare_after = 0.0   # spare() lets no other caller go before this (monotonic seconds)
 
-    def take(self, cost):
+    def take(self, cost: float) -> None:
+        cost = min(cost, self.RATE * 5)   # dearer than a full bucket (a low GMAIL_UNITS_PER_SEC): wait for it to fill
         while True:
             with self.lock:
-                now = time.monotonic()
+                now = self.now()
                 self.tokens = min(self.RATE * 5, self.tokens + (now - self.at) * self.RATE)
                 self.at = now
                 if self.tokens >= cost:
                     self.tokens -= cost
                     return
                 wait = (cost - self.tokens) / self.RATE
-            time.sleep(wait)
+            self.sleep(wait)
 
-    def spare(self, timeout, cost=0):
+    def spare(self, timeout: float, cost: float = 0) -> bool:
         """Wait until the bucket is at least half full, i.e. nothing else is spending this account's quota right now,
         and take nothing. True when it is, False after `timeout` seconds. `cost` is about how many units the caller
         spends next: no other spare() caller is let go until the bucket has had time to earn them back (cost / RATE
@@ -274,33 +337,34 @@ class Bucket:
         Background work calls this before each small step, so it only starts a step while the quota is idle. Nothing
         is reserved: a request (or the collector) starting during that step shares the bucket with it for those few
         seconds."""
-        end = time.monotonic() + timeout
+        end = self.now() + timeout
         while True:
             with self.lock:
-                now = time.monotonic()
+                now = self.now()
                 self.tokens = min(self.RATE * 5, self.tokens + (now - self.at) * self.RATE)
                 self.at = now
                 if self.tokens >= self.RATE * 2.5 and now >= self.spare_after:
                     self.spare_after = now + cost / self.RATE
                     return True
                 wait = max((self.RATE * 2.5 - self.tokens) / self.RATE, self.spare_after - now)
-            left = end - time.monotonic()
+            left = end - self.now()
             if left <= 0:
                 return False
-            time.sleep(min(wait + random.uniform(0.1, 0.5), left))   # spread out: waiters do not all wake together
+            self.sleep(min(wait + random.uniform(0.1, 0.5), left))   # spread out: waiters do not all wake together
 
 
-_buckets, _bucket_lock = {}, threading.Lock()
+_buckets: dict[str, Bucket] = {}
+_bucket_lock = threading.Lock()
 
 
-def gmail_spare(account_id, timeout=300, cost=0):
+def gmail_spare(account_id: str, timeout: float = 300, cost: float = 0) -> bool:
     """Bucket.spare for one account: wait until its Gmail quota is not being used by anything else."""
     with _bucket_lock:
         bucket = _buckets.setdefault(account_id, Bucket())
     return bucket.spare(timeout, cost)
 
 
-def _cost(method, path):
+def _cost(method: str, path: str) -> int:
     """Approximate Gmail API quota units (developers.google.com/gmail/api/reference/quota)."""
     p = path.split("?")[0]
     if "batchModify" in p:
@@ -312,13 +376,18 @@ def _cost(method, path):
     return 5
 
 
-def _idempotent(method, path):
+def _idempotent(method: str, path: str) -> bool:
     """Can this request be sent twice with the same result as once?"""
     return method in ("GET", "PUT", "DELETE") or path.split("?")[0].rsplit("/", 1)[-1] in (
         "batchModify", "modify", "trash", "untrash")
 
 
-def gmail(account_id, path, method="GET", body=None, retry=True):
+class GmailError(RuntimeError):
+    """Gmail refused a request. `retried`: the answer came to a repeat of a try that may already have been applied."""
+    retried = False
+
+
+def gmail(account_id: str, path: str, method: str = "GET", body: object = None, retry: bool = True) -> dict[str, Any]:
     with _bucket_lock:
         bucket = _buckets.setdefault(account_id, Bucket())
     req = urllib.request.Request(GMAIL + path, method=method,
@@ -332,7 +401,8 @@ def gmail(account_id, path, method="GET", body=None, retry=True):
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 raw = resp.read()
-                return json.loads(raw) if raw else {}
+                answer: dict[str, Any] = json.loads(raw) if raw else {}   # Gmail answers with an object
+                return answer
         except urllib.error.HTTPError as e:
             if e.code == 401 and not refreshed:
                 # asked again here with a fresh token, so what the earlier tries may have done (maybe_applied) is kept
@@ -351,10 +421,10 @@ def gmail(account_id, path, method="GET", body=None, retry=True):
                 time.sleep(min(60, 4 * 2 ** attempt) if limited else 2 ** attempt)
                 attempt += 1
                 continue
-            err = RuntimeError(f"Gmail {method} {path.split('?')[0]}: {e.code} {detail}")
+            err = GmailError(f"Gmail {method} {path.split('?')[0]}: {e.code} {detail}")
             err.retried = maybe_applied   # this answer came to a repeat of a try that may have been applied
             raise err from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
             # no answer at all (reset, timeout, DNS): a read is simply asked again; a change is not, since Gmail may
             # have applied it before the connection dropped, and the caller decides what to do about that
             if method == "GET" and attempt < 5:
@@ -364,12 +434,24 @@ def gmail(account_id, path, method="GET", body=None, retry=True):
             raise
 
 
-def gmail_list(account_id, path, key_, limit):
+def record_id(value: object) -> int:
+    """The id of one stored row (a journal entry, a rule backup) as a request sends it: a whole number, or its digits
+    as text. Anything else (true, a list, null, 7.5) is a bad request, raised as ValueError (400), never a server error
+    or a different row (int(true) is 1)."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}", value):
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < 2 ** 63:
+        raise ValueError("bad id")
+    return value
+
+
+def gmail_list(account_id: str, path: str, key_: str, limit: int) -> list[Any]:
     """Page through a Gmail list endpoint (messages, threads) up to `limit` items."""
-    out, token = [], None
+    out: list[Any] = []
+    token = None
     sep = "&" if "?" in path else "?"
     while len(out) < limit:
-        p = f"{path}{sep}maxResults={min(500, limit - len(out))}" + (f"&pageToken={token}" if token else "")
+        p = f"{path}{sep}maxResults={min(500, limit - len(out))}" + (f"&pageToken={urllib.parse.quote(token, safe='')}" if token else "")
         d = gmail(account_id, p)
         out += d.get(key_, [])
         token = d.get("nextPageToken")
@@ -378,19 +460,24 @@ def gmail_list(account_id, path, key_, limit):
     return out
 
 
-_labels = {}
+_labels: dict[str, tuple[float, dict[str, str]]] = {}   # account id -> (when read, {label id: name})
 
 
-def labels(account_id, fresh=False):
+def labels(account_id: str, fresh: bool = False) -> dict[str, str]:
     """{label id: name} for the account's user labels, cached 10 min."""
-    t, m = _labels.get(account_id, (0, None))
+    m: dict[str, str] | None
+    t, m = _labels.get(account_id, (0.0, None))
     if fresh or m is None or time.time() - t > 600:
         m = {l["id"]: l["name"] for l in gmail(account_id, "/labels").get("labels", []) if l.get("type") == "user"}
         _labels[account_id] = (time.time(), m)
     return m
 
 
-def label_id(account_id, name, create=True):
+@overload
+def label_id(account_id: str, name: str, create: Literal[True] = True) -> str: ...
+@overload
+def label_id(account_id: str, name: str, create: bool) -> str | None: ...
+def label_id(account_id: str, name: str, create: bool = True) -> str | None:
     """Gmail label id for `name` in this account; creates the label when missing (nested names like A/B work)."""
     for lid, n in labels(account_id).items():
         if n.lower() == name.lower():
@@ -411,13 +498,23 @@ def label_id(account_id, name, create=True):
             raise
         return found[0]
     labels(account_id, fresh=True)
-    return d["id"]
+    made: str = d["id"]
+    return made
 
 
-def header(headers, name):
+def pg_text(value: object, limit: int | None = None) -> str:
+    """Text from a message (a header, the preview) as Postgres can store it: NUL removed (a text column cannot hold
+    one) and lone surrogates replaced (not encodable as UTF-8), cut to `limit` characters. Either failed the whole
+    INSERT, and a batch that fails on every run stops the collector there for good."""
+    s = re.sub(r"[\ud800-\udfff]", "\ufffd", str(value or "").replace("\x00", ""))
+    return s[:limit] if limit is not None else s
+
+
+def header(headers: list[dict[str, Any]], name: str) -> str:
     for h in headers:
         if h["name"].lower() == name:
-            return h["value"]
+            value: str = h["value"]
+            return value
     return ""
 
 
@@ -482,12 +579,12 @@ CREATE TABLE IF NOT EXISTS unified.collect_state (
 """
 
 
-def init_schema():
+def init_schema() -> None:
     with db() as c:
         c.execute(SCHEMA)
 
 
-def log(kind, msg, account=None):
+def log(kind: str, msg: str, account: str | None = None) -> None:
     print(f"[{kind}] {account or '-'} {msg}", flush=True)
     try:
         with db() as c:
@@ -497,13 +594,14 @@ def log(kind, msg, account=None):
         pass
 
 
-def setting(k, default=None):
+def setting(k: str, default: str | None = None) -> str | None:
     with db() as c:
         r = c.execute("SELECT v FROM unified.settings WHERE k = %s", (k,)).fetchone()
-    return r[0] if r else default
+    value: str | None = r[0] if r else default
+    return value
 
 
-def set_setting(k, v):
+def set_setting(k: str, v: object) -> None:
     with db() as c:
         c.execute("INSERT INTO unified.settings (k, v) VALUES (%s, %s) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v",
                   (k, str(v)))

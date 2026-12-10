@@ -89,7 +89,9 @@ class KeepWords(unittest.TestCase):
         self.assertEqual(cleanup.keep_query(["gift", "surprise"]), "subject:(gift OR surprise)")
         self.assertEqual(cleanup.keep_query(["order shipped"]), 'subject:("order shipped")')
         self.assertIsNone(cleanup.keep_query([]))
-        self.assertIsNone(cleanup.keep_query(["   ", "()"]))
+        self.assertIsNone(cleanup.keep_query(["   ", ""]))
+        with self.assertRaises(ValueError):   # a word of symbols only: refused, never dropped (tests/test_fuzz_requests.py)
+            cleanup.keep_query(["   ", "()"])
         self.assertNotIn(")", cleanup.keep_query(["a) OR from:(x"])[len("subject:("):-1])  # no query injection
 
 
@@ -98,6 +100,8 @@ class AiSort(unittest.TestCase):
         self.assertEqual(cleanup._labels_for("keep", "L"), ([], []))
         self.assertEqual(cleanup._labels_for("quarantine", "L"), (["L"], ["INBOX"]))
         self.assertEqual(cleanup._labels_for("delete", None), (["TRASH"], []))
+        with self.assertRaises(ValueError):   # never sends Gmail a null label id
+            cleanup._labels_for("quarantine", None)
 
     def test_classify_parses_kept_numbers(self):
         import ai
@@ -142,6 +146,19 @@ class Guards(unittest.TestCase):
             cleanup.keep_query([f"w{i}" for i in range(11)])
         self.assertEqual(cleanup.keep_query(["-order", " receipt "]), "subject:(order OR receipt)")
 
+    def test_a_keep_word_too_long_is_refused_not_cut_mid_word(self):
+        # cut at 40 characters, "... loyal customers" became the phrase "... loyal custom": Gmail matches whole words,
+        # so the mail the page showed as kept got the destructive action
+        phrase = "summer sale ending soon for our loyal customers"
+        with self.assertRaises(ValueError):
+            cleanup.keep_query([phrase])
+        with self.assertRaises(ValueError):
+            cleanup.keep_query(["x" * 41])
+        self.assertEqual(cleanup.keep_query(["x" * 40]), f"subject:({'x' * 40})")
+        with self.assertRaises(ValueError):
+            cleanup.plan_input({"addr": "deals@shop.com", "groups": [{"words": [phrase], "action": "keep"}],
+                                "default": "delete"})
+
     def test_keep_words_that_are_gmail_operators_are_literal(self):
         self.assertEqual(cleanup.keep_query(["OR", "order"]), 'subject:("OR" OR order)')
         self.assertEqual(cleanup.keep_query(["and", "Around"]), 'subject:("and" OR "Around")')
@@ -163,22 +180,35 @@ class Quota(unittest.TestCase):
         self.assertEqual(core._cost("GET", "/labels/INBOX"), 1)
 
     def test_bucket_paces(self):
-        b = core.Bucket()
-        b.RATE, b.tokens, b.at = 200.0, 0.0, time.monotonic()
-        t = time.monotonic()
+        b, clock = VirtualClock.bucket()
+        b.RATE, b.tokens, b.at = 200.0, 0.0, clock.t
         for _ in range(4):
             b.take(50)
-        self.assertGreater(time.monotonic() - t, 0.8)
+        self.assertGreaterEqual(clock.t, 1.0)   # 200 units at 200 a second, from an empty bucket
+        self.assertLess(clock.t, 1.1)
+
+    def test_a_call_dearer_than_the_whole_bucket_still_goes_at_a_low_rate(self):
+        # GMAIL_UNITS_PER_SEC=8 holds at most 40 units: a batchModify (50) used to wait for them forever
+        import threading
+        b = core.Bucket()
+        b.RATE, b.tokens, b.at = 8.0, 40.0, time.monotonic()
+        t = threading.Thread(target=b.take, args=(50,), daemon=True)
+        t.start()
+        t.join(3)
+        self.assertFalse(t.is_alive())
+        self.assertLess(b.tokens, 1.0)   # it took the whole bucket: the next call waits its turn
 
     def test_background_work_waits_for_spare_quota(self):
-        b = core.Bucket()
-        b.RATE, b.tokens, b.at = 1.0, 0.0, time.monotonic()   # another job has just spent it all
+        b, clock = VirtualClock.bucket()
+        b.RATE, b.tokens, b.at = 1.0, 0.0, clock.t   # another job has just spent it all
         self.assertFalse(b.spare(0.2))
-        b.RATE, b.tokens, b.at = 100.0, 300.0, time.monotonic()   # nobody else is using it
+        self.assertAlmostEqual(clock.t, 0.2)          # it waited its whole timeout, no longer
+        b.RATE, b.tokens, b.at = 100.0, 300.0, clock.t   # nobody else is using it
         self.assertTrue(b.spare(0.2))
         self.assertGreaterEqual(b.tokens, 300.0)   # waiting takes nothing
 
     def test_jobs_waiting_for_spare_quota_start_one_at_a_time(self):
+        # real time on purpose: the waiters must really overlap, which a clock that moves only on sleep cannot give
         import threading
         b = core.Bucket()
         b.RATE, b.tokens, b.at = 100.0, 500.0, time.monotonic()   # idle: every waiter would see it as spare
@@ -190,8 +220,25 @@ class Quota(unittest.TestCase):
         self.assertTrue(b.spare(1.5, cost=100))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class VirtualClock:
+    """A bucket's clock that moves only when the bucket sleeps, so pacing is checked exactly and without waiting.
+    For one thread only: waiters in several threads need real time to overlap."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += max(seconds, 0.0)
+
+    @classmethod
+    def bucket(cls):
+        clock, b = cls(), core.Bucket()
+        b.now, b.sleep = clock.now, clock.sleep
+        b.at = clock.t
+        return b, clock
 
 
 class FakeDb:
@@ -376,7 +423,8 @@ class Previews(unittest.TestCase):
             self.assertEqual(cleanup.subject_has(words, subject), expect, (words, subject))
 
     def test_the_browser_preview_uses_the_same_rule(self):
-        js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.js"), encoding="utf-8").read()
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.js"), encoding="utf-8") as f:
+            js = f.read()
         self.assertIn("function subjectHas(", js)
         self.assertNotIn("toLowerCase().includes(x)", js)       # the old substring previews are gone
         self.assertNotIn("sub.includes(w.toLowerCase())", js)
@@ -436,7 +484,9 @@ class Undo(unittest.TestCase):
             return type("R", (), {"fetchall": staticmethod(lambda: []), "fetchone": staticmethod(lambda: one)})()
         fake.execute = execute
         self.old = (cleanup.db, cleanup.gmail, cleanup._store, cleanup.log)
-        self.old_acc, cleanup.ACC = cleanup.ACC, type("A", (), {"email": staticmethod(lambda a: "me@x.com")})()
+        self.old_acc, cleanup.ACC = cleanup.ACC, type("A", (), {
+            "email": staticmethod(lambda a: "me@x.com"),
+            "list": staticmethod(lambda: [{"id": "acc", "email": "me@x.com", "name": "", "master": True}])})()
         cleanup.db = fake
         cleanup.gmail = lambda acc, path, method="GET", body=None: self.calls.append((path, body)) or {}
         cleanup._store, cleanup.log = (lambda *a, **k: 0), (lambda *a, **k: None)
@@ -521,6 +571,35 @@ class Undo(unittest.TestCase):
             cleanup.undo_action({"id": 7})
         self.assertEqual(self.log_row["started"], "theirs")            # their claim is not released by this run
 
+    def test_a_change_in_an_account_no_longer_linked_is_neither_listed_nor_undone(self):
+        claimed = []
+        real = cleanup.db.execute
+
+        def execute(sql, params=None):
+            if "SET undo_started_at = now()" in sql:   # the account filter is part of the claim itself
+                claimed.append(params)
+                if "acc" not in params[-1]:
+                    return type("R", (), {"fetchone": staticmethod(lambda: None)})()
+            if "SELECT undone_at, undo_started_at FROM unified.action_log" in sql and "acc" not in params[-1]:
+                return type("R", (), {"fetchone": staticmethod(lambda: None)})()
+            return real(sql, params)
+        cleanup.db.execute = execute
+        cleanup.ACC.list = lambda: [{"id": "other", "email": "o@x.com", "name": "", "master": True}]
+        with self.assertRaises(ValueError) as e:   # "acc" was unlinked (or ACCOUNT_OWNERS leaves it out)
+            cleanup.undo_action({"id": 7})
+        self.assertIn("no such action", str(e.exception))
+        self.assertEqual(self.calls, [])            # Gmail was not called
+        self.assertIsNone(self.log_row["started"])  # and the change was not claimed
+        self.assertEqual(claimed[0][-1], ["other"])
+
+        listed = []
+        cleanup.db.execute = lambda sql, params=None: listed.append((sql, params)) or type(
+            "R", (), {"fetchall": staticmethod(lambda: [])})()
+        self.assertEqual(cleanup.undo_list()["actions"], [])
+        sql, params = listed[0]
+        self.assertIn("account_id = ANY(%s)", sql)
+        self.assertEqual(params[-1], ["other"])
+
     def test_an_unknown_or_expired_change_is_refused(self):
         self.log_row["undone"] = "earlier"
         with self.assertRaises(ValueError) as e:
@@ -573,7 +652,7 @@ class AccessToken(unittest.TestCase):
                self.token(self.good(email="")), self.token({k: v for k, v in self.good().items() if k != "exp"}),
                self.token(self.good(), alg="none"), self.token(self.good(), kid="unknown"),
                "", None, "not.a.token", "a.b"]
-        head, body, sig = self.token(self.good()).split(".")
+        head, _body, sig = self.token(self.good()).split(".")
         forged = base64.urlsafe_b64encode(json.dumps(self.good(email="attacker@x.com")).encode()).rstrip(b"=").decode()
         bad.append(f"{head}.{forged}.{sig}")                       # payload swapped under a real signature
         for tok in bad:
@@ -605,6 +684,43 @@ class AccessToken(unittest.TestCase):
         a._fetch_keys = lambda: {"k1": self.key.public_key()}
         self.assertIn("k1", a.keys())
 
+    def test_an_empty_key_set_keeps_the_held_keys_and_is_not_refetched_per_request(self):
+        a, fetched = self.access, []
+        saved = (a._fetch_keys, a._keys, a._fetched, a._retry_at)
+        self.addCleanup(lambda: setattr(a, "_fetch_keys", saved[0]) or setattr(a, "_keys", saved[1])
+                        or setattr(a, "_fetched", saved[2]) or setattr(a, "_retry_at", saved[3]))
+        held = {"k1": self.key.public_key()}
+        a._fetch_keys = lambda: fetched.append(1) or {}   # Cloudflare answers, but with no usable key
+        a._keys, a._fetched, a._retry_at = dict(held), 0.0, 0.0   # held keys, due for the hourly refetch
+        for _ in range(30):
+            self.assertIn("k1", a.keys())   # the owner is not locked out by an empty answer
+        self.assertEqual(len(fetched), 1)   # and each request does not wait on another fetch
+
+    def test_one_unusable_key_in_the_set_does_not_drop_the_others(self):
+        import io as _io
+        a = self.access
+        nums = self.key.public_key().public_numbers()
+        b64 = lambda n: base64.urlsafe_b64encode(n.to_bytes((n.bit_length() + 7) // 8, "big")).rstrip(b"=").decode()
+        small = __import__("cryptography.hazmat.primitives.asymmetric.rsa", fromlist=["rsa"]).generate_private_key(
+            public_exponent=65537, key_size=1024).public_key().public_numbers()
+        jwks = {"keys": [{"kty": "RSA", "kid": "broken", "n": "!!"},                       # no "e", bad "n"
+                         {"kty": "RSA", "kid": "weak", "e": b64(small.e), "n": b64(small.n)},   # 1024 bits
+                         {"kty": "RSA", "kid": "k1", "e": b64(nums.e), "n": b64(nums.n)}]}
+        body = json.dumps(jwks).encode()
+
+        class Resp(_io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *e):
+                return False
+        saved = a.urllib.request.urlopen
+        self.addCleanup(setattr, a.urllib.request, "urlopen", saved)
+        a.urllib.request.urlopen = lambda url, timeout=None: Resp(body)
+        got = a._fetch_keys()
+        self.assertEqual(sorted(got), ["k1"])
+        self.assertEqual(got["k1"].public_numbers(), nums)
+
     def test_off_unless_both_settings_are_present(self):
         self.assertFalse(self.access.ENABLED)   # the test environment sets neither: the header mode is unchanged
 
@@ -634,3 +750,7 @@ class BulkProtect(unittest.TestCase):
                 cleanup.protect_many({"text": "hello there\n\n"})
         finally:
             cleanup.db = old
+
+
+if __name__ == "__main__":
+    unittest.main()

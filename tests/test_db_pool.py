@@ -178,5 +178,35 @@ class Pool(unittest.TestCase):
         self.assertEqual(core._Pool(size=0).size, 1)
 
 
+class Lifecycle(unittest.TestCase):
+    """init_schema runs the schema in one committed block; close_all (at shutdown) closes the idle connections only."""
+    setUp = Pool.setUp
+
+    def test_init_schema_runs_the_schema_once_and_commits(self):
+        core.init_schema()
+        self.assertEqual(len(self.opened), 1)
+        self.assertEqual(self.opened[0].ran, [core.SCHEMA])
+        self.assertEqual(self.opened[0].commits, 1)
+
+    def test_close_all_closes_idle_connections_and_the_next_call_opens_a_fresh_one(self):
+        with core.db() as a:
+            with core.db() as b:   # two connections, both back in the pool afterwards
+                b.execute("SELECT 1")
+            a.execute("SELECT 1")
+        self.pool.close_all()
+        self.assertEqual([c.closed for c in self.opened], [True, True])
+        with core.db() as c:
+            c.execute("SELECT 1")
+        self.assertEqual(len(self.opened), 3)
+        self.assertFalse(self.opened[2].closed)
+
+    def test_close_all_leaves_a_connection_in_use_alone(self):
+        with core.db() as c:
+            self.pool.close_all()
+            c.execute("SELECT 1")   # still usable: it was checked out, not idle
+            self.assertFalse(c.closed)
+        self.assertEqual(c.commits, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

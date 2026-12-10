@@ -2,13 +2,14 @@
 unified.msg), what Inbox Zero's rules did (ExecutedRule, grouped by rule name, which the rule sync keeps identical
 across accounts), and cleanup totals (Newsletter statuses). Every number comes with a per-account breakdown."""
 import re
+from typing import Any
 
 from core import ACC, POOL, db, gmail
 
 TZ_NAME = re.compile(r"[A-Za-z0-9_+\-/]{1,64}")
 
 
-def _zone(c, name):
+def _zone(c: Any, name: str) -> str:
     """The viewer's time zone (an IANA name sent by the browser) if Postgres knows it, else UTC. Days in the daily
     chart are that zone's calendar days, not the database session's, which the browser cannot know."""
     if name and TZ_NAME.fullmatch(name) and c.execute("SELECT 1 FROM pg_timezone_names WHERE name = %s",
@@ -17,7 +18,7 @@ def _zone(c, name):
     return "UTC"
 
 
-def overview(q):
+def overview(q: dict[str, list[str]]) -> dict[str, Any]:
     days = max(1, min(int(q.get("days", ["30"])[0]), 180))
     accs = {a["id"]: a["email"] for a in ACC.list()}
     ids = list(accs)   # every query is held to the linked accounts (ACCOUNT_OWNERS): never another user's data
@@ -50,7 +51,7 @@ def overview(q):
         collect = c.execute("SELECT count(*) FILTER (WHERE backfill_done), count(*), min(oldest) "
                             "FROM unified.collect_state WHERE account_id = ANY(%s)", (ids,)).fetchone()
 
-    def inbox_now(a):
+    def inbox_now(a: str) -> tuple[str, int | None, int | None]:
         try:
             d = gmail(a, "/labels/INBOX")
             return a, d.get("messagesTotal", 0), d.get("threadsUnread", 0)
@@ -58,12 +59,12 @@ def overview(q):
             return a, None, None
     now = {a: (t, u) for a, t, u in POOL.map(inbox_now, list(accs))}
 
-    by_rule = {}
+    by_rule: dict[str, dict[str, Any]] = {}
     for name, acc, n in rules:
         by_rule.setdefault(name, {"name": name, "total": 0, "accounts": {}})
         by_rule[name]["total"] += n
         by_rule[name]["accounts"][accs.get(acc, "?")] = n
-    clean = {}
+    clean: dict[str, dict[str, Any]] = {}
     for st, acc, n in cleanup:
         clean.setdefault(st, {"total": 0, "accounts": {}})
         clean[st]["total"] += n

@@ -5,8 +5,10 @@ import os, re, shutil, subprocess, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-HTML = open(os.path.join(ROOT, "index.html"), encoding="utf-8").read()
-JS = open(os.path.join(ROOT, "app.js"), encoding="utf-8").read()
+with open(os.path.join(ROOT, "index.html"), encoding="utf-8") as _f:
+    HTML = _f.read()
+with open(os.path.join(ROOT, "app.js"), encoding="utf-8") as _f:
+    JS = _f.read()
 
 
 def ratio(a, b):

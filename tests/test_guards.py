@@ -222,6 +222,21 @@ class EntryPoints(World):
         self.assertEqual((r["restored"], r["held"]), (2, 1))
         self.assertIn("protected", r["note"])
 
+    def test_undo_knows_a_since_protected_sender_that_delete_read_from_gmail(self):
+        # old mail is not in the local history: Quarantine Delete read its sender from Gmail (unified.sender_seen).
+        # Undo must use that too, or the protected bank's mail goes back into Quarantine instead of the inbox
+        self.db.on("UPDATE unified.action_log SET undo_started_at = now()",
+                   [("acc1", ["TRASH"], ["Label_Q"], ["aa11bb", "aa22cc"], "T0")])
+        self.db.on("SELECT id, from_addr FROM unified.msg", [("aa11bb", JUNK)])
+        self.db.seen[("acc1", "aa22cc")] = BANK
+        self.g.meta = {"aa11bb": JUNK, "aa22cc": BANK}
+        r = cleanup.undo_action({"id": 7})
+        bodies = [c[3] for c in self.g.changes("batchModify")]
+        self.assertEqual(bodies, [{"ids": ["aa11bb"], "addLabelIds": ["Label_Q"], "removeLabelIds": ["TRASH"]},
+                                  {"ids": ["aa22cc"], "addLabelIds": ["INBOX"], "removeLabelIds": ["TRASH"]}])
+        self.assertEqual((r["restored"], r["held"]), (2, 1))
+        self.assertFalse([p for p in self.g.reads if p.endswith("metadataHeaders=From")])   # no sender look-ups
+
     def test_undoing_an_archive_does_not_call_mail_trashed_since_in_the_inbox(self):
         self.db.on("UPDATE unified.action_log SET undo_started_at = now()", [("acc1", [], ["INBOX"], ["aa11bb", "aa22cc"], "T0")])
         self.g.meta = {"aa11bb": JUNK, "aa22cc": JUNK}
@@ -336,6 +351,17 @@ class InboxOrigin(World):
         cleanup._plan_action("acc1", JUNK, "quarantine", {}, "", "Label_Q")
         self.assertEqual(self.bodies(), [{"ids": ["aa11bb"], "addLabelIds": ["Label_Q"], "removeLabelIds": ["INBOX"]},
                                          {"ids": ["aa22cc"], "addLabelIds": ["Label_Q"], "removeLabelIds": []}])
+
+    def test_a_plan_quarantine_without_the_label_id_changes_nothing(self):
+        # the caller always passes the label id; without one, Gmail must not be sent a null label
+        with self.assertRaises(ValueError):
+            cleanup._plan_action("acc1", JUNK, "quarantine", {}, "", None)
+        self.assertEqual([c for c in self.g.calls if c[2] != "GET"], [])
+
+    def test_a_sender_query_is_needed_for_an_existing_mail_change(self):
+        self.assertEqual(cleanup.actions._existing("delete", JUNK), cleanup.sender_query("delete", JUNK))
+        with self.assertRaises(ValueError):   # an action that changes no existing mail has no search to run
+            cleanup.actions._existing("keep", JUNK)
 
     def test_undoing_the_archived_part_does_not_put_it_in_the_inbox(self):
         self.db.on("UPDATE unified.action_log SET undo_started_at = now()", [("acc1", ["Label_Q"], [], ["aa22cc"], "T0")])
@@ -621,6 +647,21 @@ class Quarantine(World):
         self.assertIn("1 moved to Trash", note)
         self.assertIn("4 left in Quarantine", note)
 
+    def test_mail_the_collector_stored_without_a_sender_address_stays_in_quarantine(self):
+        # a From with no address is stored as "unknown" in the local history: that is a sender that cannot be told,
+        # not a sender called "unknown", so Delete all leaves it as it leaves mail Gmail cannot say the sender of
+        self.db.on("SELECT id, from_addr FROM unified.msg", [("aaaa01", JUNK), ("bbbb02", "unknown"), ("cccc03", ME)])
+        r = cleanup.quarantine_action({"action": "delete", "all": True})
+        self.assertEqual(self.trashed(), [["aaaa01"]])
+        self.assertIn("4 left in Quarantine", r["results"][0]["note"])
+
+    def test_the_inbox_delete_refuses_a_message_stored_without_a_sender_address(self):
+        import gmailops
+        self.db.on("SELECT id, from_addr FROM unified.msg", [("bbbb02", "unknown")])
+        with self.assertRaisesRegex(PermissionError, "could not be read"):
+            gmailops.trash_chosen("acc1", ["bbbb02"])
+        self.assertEqual(self.trashed(), [])
+
     def test_delete_chosen_messages_is_held_to_the_same_rule(self):
         items = [{"account": "acc1", "id": i} for i in ("aaaa01", "bbbb02", "cccc03", "dddd04", "eeee05")]
         cleanup.quarantine_action({"action": "delete", "items": items})
@@ -723,6 +764,34 @@ class TrashFallback(World):
         self.assertEqual([c[1] for c in self.g.changes("/trash")], ["/messages/aa11bb/trash", "/messages/aa22cc/trash"])
         self.assertEqual(self.g.changes("batchModify")[-1][3],
                          {"ids": ["aa11bb", "aa22cc"], "addLabelIds": [], "removeLabelIds": ["Label_Q"]})
+
+    def test_on_an_undo_the_same_refusal_untrashes_one_by_one_and_still_puts_inbox_back(self):
+        real = self.g
+
+        def gmail(acc, path, method="GET", body=None, retry=True):
+            if path == "/messages/batchModify" and "TRASH" in body["removeLabelIds"]:
+                real.calls.append((acc, path, method, body))
+                raise RuntimeError("Gmail POST /messages/batchModify: 400 Invalid label: TRASH")
+            return real(acc, path, method, body)
+        with Patched(cleanup, gmail=gmail):
+            cleanup._batch("acc1", ["aa11bb", "aa22cc"], add=["INBOX"], remove=["TRASH"], record=False)
+        self.assertEqual([c[1] for c in self.g.changes("/untrash")],
+                         ["/messages/aa11bb/untrash", "/messages/aa22cc/untrash"])
+        self.assertEqual(self.g.changes("/trash"), [])
+        self.assertEqual(self.g.changes("batchModify")[-1][3],
+                         {"ids": ["aa11bb", "aa22cc"], "addLabelIds": ["INBOX"], "removeLabelIds": []})
+
+    def test_a_refusal_of_another_label_is_raised(self):
+        real = self.g
+
+        def gmail(acc, path, method="GET", body=None, retry=True):
+            if path == "/messages/batchModify":
+                real.calls.append((acc, path, method, body))
+                raise RuntimeError("Gmail POST /messages/batchModify: 400 Invalid label: Label_Q")
+            return real(acc, path, method, body)
+        with Patched(cleanup, gmail=gmail), self.assertRaises(RuntimeError):
+            cleanup._batch("acc1", ["aa11bb"], add=["STARRED"], remove=["Label_Q"])
+        self.assertEqual(self.g.changes("trash"), [])
 
 
 class JudgedOnce(World):

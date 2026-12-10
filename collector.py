@@ -2,31 +2,32 @@
 date, read/inbox state, List-Unsubscribe, subject, preview) in unified.msg: new mail since the last run, a back-fill
 of the whole history (or the last BACKFILL_DAYS) a batch at a time, and a refresh of read/inbox state for the last
 30 days. Sent mail, drafts and chats are skipped."""
-import email.utils, os, re, threading, time, urllib.parse
+import email.utils, re, threading, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
-from core import ACC, db, gmail, gmail_list, header, log, set_setting, setting
+from core import ACC, db, env_number, gmail, gmail_list, header, log, pg_text, set_setting, setting
 
-BACKFILL_DAYS = int(os.environ.get("BACKFILL_DAYS", "0"))  # 0 = back to the account's first email: old mail matters
-BACKFILL_STEP = int(os.environ.get("BACKFILL_STEP", "2000"))
+BACKFILL_DAYS = env_number("BACKFILL_DAYS", 0, 0, 36500)  # 0 = back to the account's first email: old mail matters
+BACKFILL_STEP = env_number("BACKFILL_STEP", 2000, 1, 100000)
 SKIP = "-in:sent -in:drafts -in:chats"
 NEW_MAIL_MAX = 100000  # new-mail pass: bounded by its `after:` date, not by a count
 CPOOL = ThreadPoolExecutor(max_workers=8)
 COLLECT_LOCK = threading.Lock()
 
 
-def qs(query):
+def qs(query: str) -> str:
     return "/messages?q=" + urllib.parse.quote(query)
 
 
-def parse_unsub(value):
+def parse_unsub(value: str | None) -> str | None:
     links = re.findall(r"<([^>]+)>", value or "")
     https = next((u for u in links if u.lower().startswith("https://")), None)
     mailto = next((u for u in links if u.lower().startswith("mailto:")), None)
     return https or mailto
 
 
-def _store(acc_id, ids, refill=False):
+def _store(acc_id: str, ids: list[str], refill: bool = False) -> int:
     if not ids:
         return 0
     with db() as c:
@@ -36,7 +37,7 @@ def _store(acc_id, ids, refill=False):
     if refill:  # fetch them all again: fills subject + snippet, and sets inbox from the labels Gmail has now
         todo = list(ids)
 
-    def fetch(mid):
+    def fetch(mid: str) -> tuple[Any, ...] | Exception | None:
         try:
             m = gmail(acc_id, f"/messages/{mid}?format=metadata&metadataHeaders=From&metadataHeaders=List-Unsubscribe"
                               "&metadataHeaders=List-Unsubscribe-Post&metadataHeaders=Subject")
@@ -45,13 +46,14 @@ def _store(acc_id, ids, refill=False):
                 return None
             return e  # quota, 5xx, timeout: not "gone". Reported below so the collector does not move past it.
         hs = m.get("payload", {}).get("headers", [])
-        name, addr = email.utils.parseaddr(header(hs, "from"))
+        name, addr = email.utils.parseaddr(pg_text(header(hs, "from")))
         addr = (addr or "unknown").lower()
         lab = m.get("labelIds", [])
         return (acc_id, m["id"], m["threadId"], int(m.get("internalDate", 0)) / 1000, addr, name or None,
-                addr.rsplit("@", 1)[-1], "UNREAD" in lab, "INBOX" in lab and "TRASH" not in lab and "SPAM" not in lab, parse_unsub(header(hs, "list-unsubscribe")),
-                "one-click" in header(hs, "list-unsubscribe-post").lower(), header(hs, "subject")[:300],
-                (m.get("snippet") or "")[:300])
+                addr.rsplit("@", 1)[-1], "UNREAD" in lab, "INBOX" in lab and "TRASH" not in lab and "SPAM" not in lab,
+                parse_unsub(pg_text(header(hs, "list-unsubscribe"))),
+                "one-click" in header(hs, "list-unsubscribe-post").lower(), pg_text(header(hs, "subject"), 300),
+                pg_text(m.get("snippet"), 300))
     got = [r for r in CPOOL.map(fetch, todo) if r]
     rows, failed = [r for r in got if isinstance(r, tuple)], [r for r in got if not isinstance(r, tuple)]
     with db() as c:
@@ -65,7 +67,7 @@ def _store(acc_id, ids, refill=False):
     return len(rows)
 
 
-def collect_account(acc):
+def collect_account(acc: dict[str, Any]) -> int:
     a = acc["id"]
     with db() as c:
         st = c.execute("SELECT extract(epoch from newest), extract(epoch from oldest), backfill_done "
@@ -117,7 +119,7 @@ def collect_account(acc):
     return added
 
 
-def _widen_backfill():
+def _widen_backfill() -> None:
     """Back-fills marked done under an older, shorter BACKFILL_DAYS (e.g. 180 days) resume when the limit is raised or
     removed (0 = all history): the stored horizon is compared with the current one."""
     now_h = BACKFILL_DAYS if BACKFILL_DAYS > 0 else 10 ** 6
@@ -131,7 +133,7 @@ def _widen_backfill():
         set_setting("backfill_horizon", now_h)
 
 
-def collect_all():
+def collect_all() -> None:
     if not COLLECT_LOCK.acquire(blocking=False):
         return
     try:
@@ -146,15 +148,18 @@ def collect_all():
                     print(f"[collect] {acc['email']}: Gmail quota busy, continuing next run", flush=True)
                     continue
                 log("collect-error", str(e)[:500], acc["email"])
-                with db() as c:
-                    c.execute("INSERT INTO unified.collect_state (account_id, error) VALUES (%s, %s) "
-                              "ON CONFLICT (account_id) DO UPDATE SET error = EXCLUDED.error, updated_at = now()",
-                              (acc["id"], str(e)[:300]))
+                try:   # the database failing here as well must not cost the accounts after this one their run
+                    with db() as c:
+                        c.execute("INSERT INTO unified.collect_state (account_id, error) VALUES (%s, %s) "
+                                  "ON CONFLICT (account_id) DO UPDATE SET error = EXCLUDED.error, updated_at = now()",
+                                  (acc["id"], str(e)[:300]))
+                except Exception as e2:  # noqa: BLE001 - already logged above; the next run records it
+                    print(f"[collect] {acc['email']}: could not record the error: {repr(e2)[:200]}", flush=True)
     finally:
         COLLECT_LOCK.release()
 
 
-def collect_status():
+def collect_status() -> list[dict[str, Any]]:
     with db() as c:
         rows = {r[0]: r[1:] for r in c.execute(
             "SELECT s.account_id, s.backfill_done, s.oldest, s.updated_at, s.error, "

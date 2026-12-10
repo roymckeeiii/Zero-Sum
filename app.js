@@ -9,7 +9,7 @@ async function api(path, body) {
   try {
     r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "zero-sum" },
       body: JSON.stringify(body) } : {});
-  } catch (e) {  // never reached the app: offline, or an expired sign-in redirected to the login page
+  } catch {  // never reached the app: offline, or an expired sign-in redirected to the login page
     throw new Error("Could not reach Zero Sum. Reload the page (your sign-in may have expired).");
   }
   const d = await r.json().catch(() => null);
@@ -195,7 +195,8 @@ function toast(html, label, fn) {
 // where a tracking pixel would tell its sender when and from where it was read
 function frameDoc(m, images) {
   const imgs = images ? "img-src https: data:;" : "img-src data:;";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
+  // DNS prefetch is not covered by CSP: a <link rel="dns-prefetch"> in the mail would tell its sender it was opened
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy"
     content="default-src 'none'; style-src 'unsafe-inline'; ${imgs} font-src data:"><base target="_blank">
     <style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#1d2330;word-wrap:break-word}img{max-width:100%;height:auto}</style>
     </head><body>${m.body}</body></html>`;
@@ -449,7 +450,7 @@ function recentList(items, tag) {
   return `<div class="peek">` + items.map((it) => {
     const t = tag ? tag(it) : null;
     return `<div class="pm">${acctChip(it.account, it.email)}<span class="s"><b>${esc(it.subject)}</b> <span class="note">${esc(it.snippet)}</span></span>
-      ${t ? `<span class="chip act-${t.action}">${esc(t.text)}</span>` : ""}<span class="note">${when(it.ts)}</span></div>`;
+      ${t ? `<span class="chip act-${esc(t.action)}">${esc(t.text)}</span>` : ""}<span class="note">${when(it.ts)}</span></div>`;
   }).join("") + "</div>";
 }
 async function togglePeek(row, addr, cols) {
@@ -524,7 +525,8 @@ $("#c-protect-btn").onclick = async () => {
   try { await api("/api/sender", { addr: v, action: "protect" }); $("#c-protect").value = ""; } catch (err) { alert(err.message); }
   loadSenders();
 };
-$("#c-collect").onclick = async () => { await api("/api/collect", {}).catch(() => {}); $("#c-status").textContent = "Collecting… refresh in a minute."; };
+$("#c-collect").onclick = async () => { const r = await api("/api/collect", {}).catch(() => null);
+  $("#c-status").textContent = r && r.running ? "A collection is already running: refresh in a minute." : "Collecting… refresh in a minute."; };
 
 /* Whole-word match, as the applied Gmail search subject:(word) does (guard.py subject_has): a substring test showed
    "Reorder now" as kept by "order", and Gmail then gave it the destructive action. */
@@ -540,6 +542,11 @@ function subjectHas(words, subject) {
 
 /* ------------------------------------------------------------------ AI cleanup */
 const GACT = { keep: "Keep & star", archive: "Archive", quarantine: "Quarantine", delete: "Delete" };
+// AI sort preview: the rule's verdict on each email. One with no verdict was sent by someone else (Gmail's from:
+// search also finds mail whose display name names this sender): the sort leaves it alone, and so does the preview.
+const aiTag = (verdicts, dflt) => (it) => !Object.prototype.hasOwnProperty.call(verdicts, it.id)
+  ? { action: "keep", text: "another sender: left alone" }
+  : verdicts[it.id] ? { action: "keep", text: "keep" } : { action: dflt, text: GACT[dflt] };
 const gactSel = (v, attrs) => `<select ${attrs}>${Object.entries(GACT).map(([k, l]) => `<option value="${k}" ${k === v ? "selected" : ""}>${l}</option>`).join("")}</select>`;
 function classify(subject, plan) {  // first group whose words appear in the subject wins, else the default
   const gi = plan.groups.findIndex((g) => subjectHas(g.words, subject));
@@ -617,7 +624,7 @@ function planCard(p, i) {
       <div class="g"><span class="gl note">Everything else</span><span class="gw note">mail that matches no group above</span>
         ${gactSel(p.default, 'data-f="default" aria-label="What happens to everything else"')}<span></span></div>
       <button data-pa="add-g" data-i="${i}">+ Add group</button>
-      <span class="note">In the sample of ${p.sampled}: ${Object.entries(sampleCounts).map(([k, n]) => `${esc(k)}: ${n}`).join(" · ")}</span></div>
+      <span class="note">In the sample of ${esc(p.sampled)}: ${Object.entries(sampleCounts).map(([k, n]) => `${esc(k)}: ${n}`).join(" · ")}</span></div>
       <details data-i="${i}"><summary>Preview the 20 most recent emails and what each would get</summary><div class="pv"></div></details>`)}</div>`;
 }
 function readCard(i) {  // editor state back into S.plans[i]
@@ -647,7 +654,7 @@ async function showPreview(i) {
         p._verdicts = S.tagCache[ck] = (await api("/api/ai/classify", { addr: p.addr, rule: p.keep_rule })).verdicts;
       }
       pv.innerHTML = `<div class="note">Tagged with the rule above. Changed the rule? <a href="#" data-retag="${i}">Tag again</a></div>` +
-        recentList(items, (it) => p._verdicts[it.id] ? { action: "keep", text: "keep" } : { action: p.default, text: GACT[p.default] });
+        recentList(items, aiTag(p._verdicts, p.default));
     } else pv.innerHTML = recentList(items, (it) => classify(it.subject, p));
   } catch (e) { pv.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }

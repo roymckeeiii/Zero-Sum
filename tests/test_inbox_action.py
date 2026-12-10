@@ -32,7 +32,6 @@ class Action(unittest.TestCase):
                  "inbox": ("/threads/abc123/modify", {"addLabelIds": ["INBOX"]}),
                  "read": ("/threads/abc123/modify", {"removeLabelIds": ["UNREAD"]}),
                  "unread": ("/threads/abc123/modify", {"addLabelIds": ["UNREAD"]}),
-                 "undelete": ("/threads/abc123/untrash", None),
                  "star": ("/messages/def456/modify", {"addLabelIds": ["STARRED"]}),   # Gmail stars one message
                  "unstar": ("/messages/def456/modify", {"removeLabelIds": ["STARRED"]})}
         for act, (path, body) in cases.items():
@@ -42,6 +41,9 @@ class Action(unittest.TestCase):
 
     def test_anything_else_is_refused_before_gmail_is_called(self):
         bad = [{"account": "A", "threadId": "abc123", "action": "purge"},          # not one of the actions
+               # a whole thread out of Trash, unrecorded: also mail Block or Delete put there. A Delete is undone
+               # from its Undo-list entry instead (exactly the message it moved)
+               {"account": "A", "threadId": "abc123", "action": "undelete"},
                {"account": "A", "threadId": "abc123"},
                {"account": "A", "threadId": "../../settings/filters", "action": "delete"},   # into another API path
                {"account": "A", "threadId": "abc123/trash?x=", "action": "archive"},

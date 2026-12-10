@@ -111,6 +111,56 @@ class Token(unittest.TestCase):
         self.assertIn("400", str(e.exception))
         self.assertNotIn("1//refresh", str(e.exception))
 
+    def slow_google(self, seconds=0.05):
+        fast = core.urllib.request.urlopen
+
+        def urlopen(*a, **k):
+            time.sleep(seconds)   # long enough for every thread to arrive while the first refresh is out
+            return fast(*a, **k)
+        p = Patched(core.urllib.request, urlopen=urlopen)
+        p.__enter__()
+        self.addCleanup(p.__exit__)
+
+    def together(self, n, fn):
+        import threading
+        got = []
+        ts = [threading.Thread(target=lambda: got.append(fn())) for _ in range(n)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(5)
+        return got
+
+    def test_many_requests_at_expiry_refresh_the_token_once(self):
+        self.row(60)
+        self.slow_google()
+        got = self.together(8, lambda: self.acc.token("a1"))   # the collector reads 8 messages at once
+        self.assertEqual(got, ["ya29.fresh"] * 8)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_many_401s_at_once_refresh_the_token_once(self):
+        self.row(3600)
+        self.slow_google()
+        got = self.together(8, lambda: self.acc.token("a1", force=True))   # each got a 401 with the old token
+        self.assertEqual(got, ["ya29.fresh"] * 8)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_an_answer_without_a_token_is_a_refusal_not_a_bad_request(self):
+        self.row(60)
+        self.answer = {"error": "something"}
+        with self.assertRaises(PermissionError) as e:   # a KeyError here was answered 400 "'access_token'"
+            self.acc.token("a1")
+        self.assertNotIn("1//refresh", str(e.exception))
+
+    def test_a_busy_google_is_not_reported_as_a_login_to_re_link(self):
+        self.row(60)
+        self.answer = urllib.error.HTTPError("u", 503, "busy", None, io.BytesIO(b"{}"))
+        with self.assertRaises(RuntimeError) as e:
+            self.acc.token("a1")
+        self.assertNotIsInstance(e.exception, PermissionError)
+        self.assertNotIn("re-link", str(e.exception))
+        self.assertIn("503", str(e.exception))
+
     def test_an_unknown_account_is_refused(self):
         self.acc.rows = []
         with self.assertRaises(KeyError):

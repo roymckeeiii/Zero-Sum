@@ -10,6 +10,7 @@ Reading a name here gives the object from its module. Assigning a name here (the
 `cleanup._batch = ...`) also sets it in every one of those modules that has it, so a function that moved still sees
 the replacement. New code should import from the modules directly."""
 import sys, types
+from typing import Any
 
 import actions, aisort, collector, gmailops, guard
 
@@ -19,7 +20,7 @@ for _m in _PARTS:
 
 
 class _Facade(types.ModuleType):
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: Any) -> None:
         for m in _PARTS:
             if name in vars(m):
                 setattr(m, name, value)
