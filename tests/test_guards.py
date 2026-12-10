@@ -222,6 +222,21 @@ class EntryPoints(World):
         self.assertEqual((r["restored"], r["held"]), (2, 1))
         self.assertIn("protected", r["note"])
 
+    def test_undo_knows_a_since_protected_sender_that_delete_read_from_gmail(self):
+        # old mail is not in the local history: Quarantine Delete read its sender from Gmail (unified.sender_seen).
+        # Undo must use that too, or the protected bank's mail goes back into Quarantine instead of the inbox
+        self.db.on("UPDATE unified.action_log SET undo_started_at = now()",
+                   [("acc1", ["TRASH"], ["Label_Q"], ["aa11bb", "aa22cc"], "T0")])
+        self.db.on("SELECT id, from_addr FROM unified.msg", [("aa11bb", JUNK)])
+        self.db.seen[("acc1", "aa22cc")] = BANK
+        self.g.meta = {"aa11bb": JUNK, "aa22cc": BANK}
+        r = cleanup.undo_action({"id": 7})
+        bodies = [c[3] for c in self.g.changes("batchModify")]
+        self.assertEqual(bodies, [{"ids": ["aa11bb"], "addLabelIds": ["Label_Q"], "removeLabelIds": ["TRASH"]},
+                                  {"ids": ["aa22cc"], "addLabelIds": ["INBOX"], "removeLabelIds": ["TRASH"]}])
+        self.assertEqual((r["restored"], r["held"]), (2, 1))
+        self.assertFalse([p for p in self.g.reads if p.endswith("metadataHeaders=From")])   # no sender look-ups
+
     def test_undoing_an_archive_does_not_call_mail_trashed_since_in_the_inbox(self):
         self.db.on("UPDATE unified.action_log SET undo_started_at = now()", [("acc1", [], ["INBOX"], ["aa11bb", "aa22cc"], "T0")])
         self.g.meta = {"aa11bb": JUNK, "aa22cc": JUNK}

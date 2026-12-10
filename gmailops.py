@@ -447,11 +447,11 @@ def undo_action(d: dict[str, Any]) -> dict[str, Any]:
     if ids and removes_mail(back_add, back_rem):
         # putting mail back somewhere out of view (Quarantine, after a delete from Quarantine) would be refused by
         # _batch for a sender protected since: those messages still come out of Trash / Spam, into the inbox
+        # Old mail the local history lacks counts by the sender the change itself read from Gmail (sender_seen, kept
+        # SEEN_DAYS); nothing is read from Gmail here.
         prot, own = protected_set(), own_set()
-        with db() as c:
-            known = c.execute("SELECT id, from_addr FROM unified.msg WHERE account_id = %s AND id = ANY(%s)",
-                              (acc, ids)).fetchall()
-        mine = {i for i, frm in known if own_address(frm, own) or is_protected(frm, prot)}
+        known = senders_of(acc, ids, lambda n: 0)
+        mine = {i for i, frm in known.items() if frm and (own_address(frm, own) or is_protected(frm, prot))}
         held, ids = [i for i in ids if i in mine], [i for i in ids if i not in mine]
     try:
         n = _batch(acc, ids, add=back_add, remove=back_rem, record=False, after_chunk=renew)
