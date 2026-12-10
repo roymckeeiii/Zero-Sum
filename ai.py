@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from core import ACC, POOL, db, env_number, gmail, gmail_list, header, pg_text, set_setting, setting
-from guard import frm, is_protected, protected_set, sender_addr, subject_has
+from guard import KEEP_WORD_MAX, frm, is_protected, protected_set, sender_addr, subject_has
 
 KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 MODEL = os.environ.get("AI_MODEL", "anthropic/claude-haiku-5.5")
@@ -143,8 +143,16 @@ def _word_list(ws: object) -> list[object]:
 
 
 def _clean_words(ws: Iterable[object] | None) -> list[str]:
-    out = [re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U)[:40].strip() for w in (ws or [])][:6]
-    return [w for w in out if w]
+    """AI keep words cleaned as Apply cleans them (guard.keep_query), leading "-" included, so the page shows what Gmail
+    will match. A word longer than KEEP_WORD_MAX is kept whole, not cut: a cut "loyal custom" keeps nothing, as Gmail
+    matches whole words. Apply then refuses it, as it refuses a typed one, until it is shortened.
+    DEFAULT - Roy may change (the other choice is to drop it). Past AI_WORD_MAX it is cut, still too long to apply."""
+    out = [re.sub(r"\s+", " ", re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U)).strip().lstrip("-").strip()
+           for w in (ws or [])][:6]
+    return [w[:AI_WORD_MAX] for w in out if w]
+
+
+AI_WORD_MAX = 5 * KEEP_WORD_MAX   # one space at most per gap (collapsed above), so a cut word still cleans past the cap
 
 
 DAILY_CAP = env_number("AI_MAX_CALLS_PER_DAY", 400, 0, 100000)

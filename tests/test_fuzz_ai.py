@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("EMAIL_ENCRYPT_SECRET", "test-secret")
 os.environ.setdefault("EMAIL_ENCRYPT_SALT", "test-salt")
 
-import ai  # noqa: E402
+import ai, guard  # noqa: E402
 from fakes import Accounts, Db, Patched  # noqa: E402
 
 SEED, ROUNDS = 1406, 400
@@ -93,7 +93,10 @@ class Answers(unittest.TestCase):
         self.assertLessEqual(len(out["keep_words"]), 6)
         for w in out["keep_words"]:
             self.assertIsInstance(w, str)
-            self.assertTrue(0 < len(w) <= 40 and w == w.strip(), w)
+            self.assertTrue(0 < len(w) <= ai.AI_WORD_MAX and w == w.strip(), w)
+            if len(w) > 40:   # kept whole, not cut mid-word: Apply refuses it until it is shortened
+                with self.assertRaises(ValueError):
+                    guard.keep_query([w])
         if out["action"] in ("keep", "protect"):
             self.assertEqual(out["keep_words"], [])
         self.assertIsInstance(out["reason"], str)
@@ -112,7 +115,7 @@ class Answers(unittest.TestCase):
             self.assertIsInstance(g["label"], str)
             self.assertLessEqual(len(g["label"]), 40)
             self.assertTrue(g["words"])
-            self.assertTrue(all(isinstance(w, str) and 0 < len(w) <= 40 for w in g["words"]), g["words"])
+            self.assertTrue(all(isinstance(w, str) and 0 < len(w) <= ai.AI_WORD_MAX for w in g["words"]), g["words"])
         self.assertIsInstance(out["reason"], str)
 
     def run_one(self, call, check, body, broken):
