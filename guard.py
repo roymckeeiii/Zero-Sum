@@ -126,6 +126,7 @@ def parse_protect_keys(text: object) -> tuple[list[str], list[str]]:
 
 
 GMAIL_OPERATORS = {"OR", "AND", "AROUND", "NOT"}
+KEEP_WORD_MAX = 40   # longest keep word or phrase, after cleaning
 
 
 def text_field(value: object, what: str) -> str:
@@ -159,9 +160,11 @@ def keep_query(words: Iterable[Any] | None) -> str | None:
     if len(raw) > 10:  # never drop one silently: a missing keep word means that mail gets the destructive action
         raise ValueError("at most 10 keep words per group")
     for w in raw:
-        clean = re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U).strip().lstrip("-").strip()[:40]  # "-word" would negate
+        clean = re.sub(r"[^\w\s'&$%!-]", " ", str(w), flags=re.U).strip().lstrip("-").strip()  # "-word" would negate
         if not clean:   # dropped, the mail it was meant to keep would get the destructive action with the rest
             raise ValueError(f"the keep word {str(w)[:40]!r} has no letters or digits")
+        if len(clean) > KEEP_WORD_MAX:   # cut, "loyal customers" became "loyal custom": Gmail matches whole words
+            raise ValueError(f"the keep word {str(w)[:40]!r}... is longer than {KEEP_WORD_MAX} characters: use a shorter part of it")
         # a phrase, or a word Gmail reads as an operator (subject:(a OR OR) excludes nothing): quoted, so literal
         out.append(f'"{clean}"' if " " in clean or clean.upper() in GMAIL_OPERATORS else clean)
     return f"subject:({' OR '.join(out)})" if out else None

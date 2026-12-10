@@ -146,6 +146,19 @@ class Guards(unittest.TestCase):
             cleanup.keep_query([f"w{i}" for i in range(11)])
         self.assertEqual(cleanup.keep_query(["-order", " receipt "]), "subject:(order OR receipt)")
 
+    def test_a_keep_word_too_long_is_refused_not_cut_mid_word(self):
+        # cut at 40 characters, "... loyal customers" became the phrase "... loyal custom": Gmail matches whole words,
+        # so the mail the page showed as kept got the destructive action
+        phrase = "summer sale ending soon for our loyal customers"
+        with self.assertRaises(ValueError):
+            cleanup.keep_query([phrase])
+        with self.assertRaises(ValueError):
+            cleanup.keep_query(["x" * 41])
+        self.assertEqual(cleanup.keep_query(["x" * 40]), f"subject:({'x' * 40})")
+        with self.assertRaises(ValueError):
+            cleanup.plan_input({"addr": "deals@shop.com", "groups": [{"words": [phrase], "action": "keep"}],
+                                "default": "delete"})
+
     def test_keep_words_that_are_gmail_operators_are_literal(self):
         self.assertEqual(cleanup.keep_query(["OR", "order"]), 'subject:("OR" OR order)')
         self.assertEqual(cleanup.keep_query(["and", "Around"]), 'subject:("and" OR "Around")')
