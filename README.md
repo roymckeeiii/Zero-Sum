@@ -152,6 +152,31 @@ docker compose -f docker-compose.yml -f zero-sum/compose.zero-sum.yml up -d
 Open it through your proxy, go to **AI Cleanup** and click **Analyze now**, or tick "Analyze senders in the background"
 to let the background analyst work through your history (it is off until you turn it on). Full details are under [Install](#install-docker-compose) below.
 
+## No server: run it in Claude Code
+
+Don't want to host anything? The same cleanup runs inside a Claude Code session (cloud or local) through Claude's
+Gmail and Google Drive connectors. There is no Inbox Zero, no database and no AI key to set up: Claude does the
+planning, and `claude-code/zs.py` does the rest. That covers deciding what each email gets, refusing anything unsafe
+and keeping the undo list.
+
+Open this repository in Claude Code with the Gmail and Google Drive connectors on, then:
+
+| Say | What happens |
+|---|---|
+| `/zero-sum scan` | your noisiest senders from the last year |
+| `/zero-sum plan deals@shop.com` | Claude writes a word-group or AI-sort plan and previews it on the 20 newest emails |
+| `/zero-sum apply deals@shop.com` | applies the plan to every folder and year, after you confirm |
+| `/zero-sum act delete spam@x.com` | one action on all of a sender's mail, without a plan |
+| `/zero-sum protect @yourbank.com` | never touched by anything |
+| `/zero-sum quarantine` / `clear` / `release <sender>` | review, then empty or release the quarantine |
+| `/zero-sum undo` | reverses the last batch exactly |
+| `/zero-sum sweep` | re-applies your plans to new mail; schedule it to run hourly |
+
+Your plans and protected senders are kept in a private `zero-sum-state.json` in your Google Drive, never in this
+repository. Compared with the hosted version, it works on one Google account (the connector's), and new mail is
+handled at the next sweep rather than by Gmail filters. It also has no one-click unsubscribe, no rule sync and no
+analytics. The full runbook is in [`.claude/skills/zero-sum/SKILL.md`](.claude/skills/zero-sum/SKILL.md).
+
 ## FAQ
 
 **Can Inbox Zero show all my email accounts in one inbox?** Not on its own: it handles each connected account
